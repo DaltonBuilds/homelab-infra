@@ -7,7 +7,13 @@ This repository implements homelab automation. Design and acceptance criteria li
 - Baseline spec: `../homelab-odyssey/docs/build/proxmox-baseline.md`
 - Decision: ADR-013 in `../homelab-odyssey/docs/build/01-adrs.md`
 
-Current work is the Phase 0.1 Proxmox post-install baseline for the seven `homelab-pve` hosts. Firmware setup, disk selection, and the initial USB install stay manual. OpenTofu is not in this repo yet. When it is added, it provisions guests only. It does not install hypervisors or change cluster membership. The exceptions are guests that Ansible creates before OpenTofu exists: two Tailscale guests on pve-03, `ts-router-01` (guest 110), the Tier 0 bootstrap router for PVE management, and `ts-exit-01` (guest 111), the exit node for remote work on public Wi-Fi; and the three OpenBao VMs `vault-01`/`vault-02`/`vault-03` (guests 120/121/122 on pve-01/02/03, HOMELAB-21). Import all of them into OpenTofu; do not recreate them. After the vault VMs are imported, delete `roles/vault_vm/tasks/create.yaml` and keep its read-only checks (see the README's OpenBao VMs section).
+## Current work: the fast path
+
+Until [HOMELAB-116](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-116) is Done, work follows `../homelab-odyssey/docs/build/fast-path.md`, which takes Tier 0 0.11 through to a usable homelab-prod RKE2 cluster. Pick the first epic in its order table that isn't Done, and keep to that epic's in/out scope. Deferred items (Transit, SSH OTP, homelab-dev/mgmt, Garage, Harbor, and others) wait unless the owner asks. Don't upgrade OpenBao past 2.6.x before HOMELAB-71.
+
+## Hosts
+
+The Phase 0.1 Proxmox post-install baseline for the seven `homelab-pve` hosts is done and stays in force. Firmware setup, disk selection, and the initial USB install stay manual. OpenTofu is not in this repo yet. When it is added, it provisions guests only. It does not install hypervisors or change cluster membership. The exceptions are guests that Ansible creates before OpenTofu exists: two Tailscale guests on pve-03, `ts-router-01` (guest 110), the Tier 0 bootstrap router for PVE management, and `ts-exit-01` (guest 111), the exit node for remote work on public Wi-Fi; and the three OpenBao VMs `vault-01`/`vault-02`/`vault-03` (guests 120/121/122 on pve-01/02/03, HOMELAB-21). Import all of them into OpenTofu; do not recreate them. After the vault VMs are imported, delete `roles/vault_vm/tasks/create.yaml` and keep its read-only checks (see the README's OpenBao VMs section).
 
 ## Ansible
 
