@@ -109,7 +109,8 @@
 - name: Verify each service rule
   ansible.builtin.assert:
     that:
-      - (item.port ~ '/' ~ item.proto ~ ' ALLOW IN ' ~ item.from ~ ' # ' ~ item.comment) in lines
+      # Quoted: in a plain YAML scalar, " #" starts a comment.
+      - "(item.port ~ '/' ~ item.proto ~ ' ALLOW IN ' ~ item.from ~ ' # ' ~ item.comment) in lines"
     fail_msg: "Firewall on {{ inventory_hostname }} lacks {{ item.port }}/{{ item.proto }} from {{ item.from }}."
     quiet: true
   vars:
