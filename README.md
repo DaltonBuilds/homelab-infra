@@ -32,8 +32,11 @@ homelab-infra/
 ├── pki/homelab-intermediate-2026.crt # the intermediate certificate (public)
 ├── pki/openbao-pki.sh               # OpenBao intermediate CA (pki_int), roles, listener certificates, agent cert auth
 ├── openbao/openbao-auth.sh         # KV v2, AppRole policies and roles for OpenTofu and Ansible, credentials into pass
+├── openbao/lib.sh                   # shared helpers: SSH to the active node, root login, AppRole login
 ├── openbao/policies/                # the AppRole policies, applied by openbao-auth.sh
 ├── tofu/tofu.sh                     # runs OpenTofu with the state passphrase and an AppRole token from pass
+├── tofu/proxmox-token.sh            # tofu@pve, pool-scoped roles and ACLs, its API token into OpenBao KV
+├── pki/pve-root-ca.crt              # the Proxmox cluster CA (public), trusted by the workstation
 ├── tofu/environments/               # homelab-prod, storage; _shared/ holds versions, encryption, providers
 ├── tofu/modules/                    # proxmox-vm (Phase 1.3a)
 ├── tailscale/policy.hujson          # tailnet policy, applied by GitHub Actions
@@ -572,8 +575,43 @@ mise run tofu-validate                       # init -backend=false + validate in
 - **State encryption.** State and saved plans are encrypted with AES-GCM (OpenTofu's native encryption, `enforced`, so it never writes plain text). The key is derived with PBKDF2 from `pass` `homelab/tofu/state-passphrase`, which the wrapper passes as `TF_VAR_state_passphrase`. `passphrase-init` refuses to replace an existing passphrase: that would make the state unreadable.
 - **Where state lives.** It stays local: `tofu/environments/<env>/terraform.tfstate`, ignored by Git. This repo is public, so state isn't committed, even encrypted. It's backed up with the workstation, together with the password store; both are needed to read it. It moves to a Garage S3 backend when Garage lands (deferred). If state is lost, the guests keep running and can be imported again.
 - **OpenBao.** `plan`, `apply`, `destroy`, `import`, `refresh` and `console` log in with the terraform AppRole: credentials piped from `pass`, the token exported to `tofu` only and revoked when it exits. Logins work from VLAN 10 only (see [OpenBao AppRole auth](#openbao-approle-auth)). The provider doesn't create child tokens (`skip_child_token`).
-- **Proxmox.** The endpoint and API token are read from KV `secret/terraform/proxmox` as an **ephemeral** resource, so they're never written to state or plans. HOMELAB-78 creates the token and seeds it.
+- **Proxmox.** The endpoint and API token are read from KV `secret/terraform/proxmox` as an **ephemeral** resource, so they're never written to state or plans. See [Proxmox API token](#proxmox-api-token).
 - **Guest IDs.** Don't manage or reuse 110/111 (Tailscale) or 120–122 (OpenBao) until they're imported ([HOMELAB-86](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-86)).
+
+### Proxmox API token
+
+`tofu/proxmox-token.sh` manages the identity OpenTofu uses on the cluster ([HOMELAB-78](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-78)):
+
+```sh
+tofu/proxmox-token.sh status    # read-only: pool, roles, user, ACLs, token
+tofu/proxmox-token.sh apply     # plain terminal: root on pve-01 + OpenBao root token
+tofu/proxmox-token.sh check     # on VLAN 10: as the terraform AppRole; no root
+tofu/proxmox-token.sh rotate    # new token value into KV; the old one stops working
+```
+
+**Least privilege by pool.** `tofu@pve` has no password; only its token `tofu@pve!provisioner` (`privsep 0`, so the token has exactly the user's rights) is used. Its rights:
+
+| Path | Role | Privileges |
+|---|---|---|
+| `/pool/tofu` | `TofuVM` | `VM.Allocate`, `VM.Audit`, `VM.Clone`, `VM.Config.*` (CDROM, CPU, Cloudinit, Disk, HWType, Memory, Network, Options), `VM.GuestAgent.Audit`, `VM.PowerMgmt`, `Pool.Audit` |
+| `/storage/local-lvm` | `PVEDatastoreUser` | `Datastore.AllocateSpace`, `Datastore.Audit` |
+| `/storage/local` | `TofuRead` | `Datastore.Audit`, `Sys.Audit`; enough to `import-from` the staged cloud image in `local:import/` |
+| `/nodes` | `TofuRead` | `Datastore.Audit`, `Sys.Audit` |
+| `/sdn/zones/localnetwork/vmbr0` | `PVESDNUser` | `SDN.Audit`, `SDN.Use` (bridge and VLAN tags) |
+
+OpenTofu creates every guest in pool `tofu`. Guests outside it (bgp-01/02, ts-router-01, ts-exit-01, vault-01..03) are invisible to the token, so a bad plan can't touch them. There's no `Sys.Modify`, no download-url and no SSH. Anything that needs more (staging images, snippets) is done by Ansible on the host, as `vault_vm` does.
+
+`apply` is idempotent: it creates what's missing, resets the two custom roles' privileges, and removes any other ACL for `tofu@pve`. It issues the token only if it doesn't exist. The token value goes from `pveum` on pve-01 straight into `bao kv put` on the active OpenBao node over SSH stdin. It stores `endpoint`, `token_id` and `api_token`, and is never shown. If the token exists but KV lost it, `apply` stops and asks for `rotate`, because Proxmox can't show a token's value again.
+
+`check` reads the entry as the terraform AppRole, then calls the API with the token (header on curl's stdin). It requires `/access/permissions` to equal the table above, sees only pool members in `/cluster/resources`, and gets 403 for vault-01's config.
+
+**TLS.** The cluster's own CA is committed as `pki/pve-root-ca.crt` (public, from `/etc/pve/pve-root-ca.pem`; SHA-256 `57:07:08:6D:…:AC:28`). The bpg provider has no CA-file option and uses macOS's trust store, so trust the CA once in the login keychain (it prompts for your password):
+
+```sh
+security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db pki/pve-root-ca.crt
+```
+
+The node certificates carry their IPs as SANs and are valid two years, within macOS's 825-day limit. Don't set `insecure = true`.
 
 ## Design references
 
