@@ -536,8 +536,9 @@ b --diff --limit vault-03
 openbao/openbao-auth.sh apply                        # KV, policies, AppRole mount and roles, canaries (root token)
 openbao/openbao-auth.sh credentials terraform ansible # secret_ids into pass (root token)
 openbao/openbao-auth.sh check                        # AppRole logins and scope; no root token
-pass git push
 ```
+
+If your password store is a git repository, `pass git push` afterwards. Either way, make sure `~/.password-store` is backed up: the AppRole credentials can be reissued with `credentials`, but the store also holds the root token and the root CA key.
 
 `apply` and `credentials` use the root token in the same way as `pki/openbao-pki.sh`: over SSH to the active node's localhost, token piped from `pass` and removed on exit. Run them from a plain terminal. `check` uses only the AppRole credentials.
 
