@@ -53,3 +53,22 @@ all:
           ansible_host: 192.168.40.22
       vars:
         ansible_user: dalton
+    # HOMELAB-83/84: guests OpenTofu creates from tofu/guests.yaml. vm_baseline applies to both.
+    tofu_vms:
+      children:
+        homelab_prod:
+          hosts:
+            prod-cp-01:
+              ansible_host: 192.168.50.30
+            prod-w-01:
+              ansible_host: 192.168.50.31
+            prod-w-02:
+              ansible_host: 192.168.50.32
+            prod-w-03:
+              ansible_host: 192.168.50.33
+        nfs:
+          hosts:
+            nfs-01:
+              ansible_host: 192.168.40.51
+      vars:
+        ansible_user: dalton

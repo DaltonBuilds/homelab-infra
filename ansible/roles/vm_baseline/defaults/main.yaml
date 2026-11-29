@@ -1,0 +1,23 @@
+---
+# HOMELAB-88 (Phase 1.5, slim): the OpenTofu-created VMs. Patterns from vault_baseline.
+vm_baseline_timezone: America/Denver
+vm_baseline_max_clock_offset_ms: 300
+
+# SSH from management (VLAN 40) and the workstation (VLAN 10).
+vm_baseline_ssh_sources:
+  - 192.168.40.0/24
+  - 192.168.10.0/24
+
+# Public certificate committed in homelab-infra pki/. update-ca-certificates links it as
+# /etc/ssl/certs/homelab-root-ca.pem, the path later tiers use.
+vm_baseline_root_ca_name: homelab-root-ca
+vm_baseline_root_ca_src: "{{ playbook_dir }}/../../pki/homelab-root-ca.crt"
+
+# Kubernetes node prerequisites for RKE2 and Cilium (group_vars/homelab_prod.yaml sets true).
+vm_baseline_k8s: false
+
+# Host firewall. Off on Kubernetes nodes: see group_vars/homelab_prod.yaml for why. When on,
+# SSH from vm_baseline_ssh_sources plus these rules, default deny inbound.
+vm_baseline_firewall: true
+# Each item: {port, proto, from, comment}.
+vm_baseline_firewall_rules: []

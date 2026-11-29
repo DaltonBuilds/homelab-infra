@@ -1,0 +1,8 @@
+---
+# HOMELAB-88. NFSv4 only (one port, no rpcbind/mountd), from homelab-prod. The server
+# itself is HOMELAB-89 (1.7a); the rule can exist before it does.
+vm_baseline_firewall_rules:
+  - port: 2049
+    proto: tcp
+    from: 192.168.50.0/24
+    comment: nfs

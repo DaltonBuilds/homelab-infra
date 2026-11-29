@@ -1,0 +1,129 @@
+---
+# Read-only acceptance checks for HOMELAB-88. vm-baseline.yaml runs them after converging;
+# vm-verify.yaml runs them on demand.
+- name: Read guest state
+  ansible.builtin.command: "{{ item.value }}"
+  loop: "{{ commands | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: vm_baseline_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  vars:
+    commands:
+      swap: /usr/sbin/swapon --noheadings --show=NAME
+      sshd: /usr/sbin/sshd -T
+      time: /usr/bin/timedatectl show
+      chrony: /usr/bin/chronyc -n tracking
+      apt: /usr/bin/apt-config dump
+      unattended: /usr/bin/systemctl is-enabled apt-daily-upgrade.timer
+      agent: /usr/bin/systemctl is-active qemu-guest-agent
+      trust_root: /usr/bin/cat /etc/ssl/certs/{{ vm_baseline_root_ca_name }}.pem
+      ufw: /usr/sbin/ufw status verbose
+      modules: /usr/bin/cat /proc/modules
+      sysctl: >-
+        /usr/sbin/sysctl net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables
+        net.bridge.bridge-nf-call-ip6tables fs.inotify.max_user_instances fs.inotify.max_user_watches
+      cilium_override: /usr/bin/cat /etc/sysctl.d/99-zzz-override_cilium.conf
+
+- name: Index guest state by name
+  ansible.builtin.set_fact:
+    vm_baseline_state_by_name: "{{ dict(vm_baseline_state.results | map(attribute='item.key') | zip(vm_baseline_state.results)) }}"
+
+- name: Note the clock offset
+  ansible.builtin.set_fact:
+    # chronyc reports "System time : 0.000012345 seconds fast|slow of NTP time".
+    vm_baseline_clock_offset_ms: "{{ (s.stdout | regex_search('System time\\s*:\\s*([0-9.]+) seconds', '\\1') | first | float * 1000) | round(3) }}"
+  vars:
+    s: "{{ vm_baseline_state_by_name.chrony }}"
+
+- name: Verify swap, SSH, time, updates, trust and the guest agent
+  ansible.builtin.assert:
+    that:
+      - st.swap.rc == 0 and st.swap.stdout | trim == ''
+      - st.sshd.stdout is search('(?m)^permitrootlogin no$')
+      - st.sshd.stdout is search('(?m)^passwordauthentication no$')
+      - st.sshd.stdout is search('(?m)^kbdinteractiveauthentication no$')
+      - st.time.stdout is search('(?m)^Timezone=' ~ (vm_baseline_timezone | regex_escape) ~ '$')
+      - st.time.stdout is search('(?m)^NTPSynchronized=yes$')
+      - st.chrony.stdout is search('(?m)^Leap status\s*:\s*Normal$')
+      - vm_baseline_clock_offset_ms | float < vm_baseline_max_clock_offset_ms
+      - st.apt.stdout is search('(?m)^APT::Periodic::Unattended-Upgrade "1";$')
+      - st.apt.stdout is search('(?m)^Unattended-Upgrade::Automatic-Reboot "false";$')
+      - st.unattended.stdout | trim == 'enabled'
+      - st.agent.stdout | trim == 'active'
+      - st.trust_root.rc == 0
+      - st.trust_root.stdout | trim == lookup('ansible.builtin.file', vm_baseline_root_ca_src) | trim
+    fail_msg: >-
+      Swap, SSH, time, unattended upgrades, the root CA or the guest agent differs from the
+      baseline on {{ inventory_hostname }} (clock offset {{ vm_baseline_clock_offset_ms }} ms).
+  vars:
+    st: "{{ vm_baseline_state_by_name }}"
+
+- name: Verify the Kubernetes prerequisites
+  ansible.builtin.assert:
+    that:
+      - st.modules.stdout is search('(?m)^overlay ')
+      - st.modules.stdout is search('(?m)^br_netfilter ')
+      - st.sysctl.rc == 0
+      - st.sysctl.stdout is search('(?m)^net\.ipv4\.ip_forward = 1$')
+      - st.sysctl.stdout is search('(?m)^net\.bridge\.bridge-nf-call-iptables = 1$')
+      - st.sysctl.stdout is search('(?m)^net\.bridge\.bridge-nf-call-ip6tables = 1$')
+      - st.sysctl.stdout is search('(?m)^fs\.inotify\.max_user_instances = 8192$')
+      - st.sysctl.stdout is search('(?m)^fs\.inotify\.max_user_watches = 524288$')
+      - st.cilium_override.stdout is search('(?m)^net\.ipv4\.conf\.lxc\*\.rp_filter = 0$')
+    fail_msg: Kernel modules or sysctls for RKE2/Cilium differ on {{ inventory_hostname }}.
+  vars:
+    st: "{{ vm_baseline_state_by_name }}"
+  when: vm_baseline_k8s | bool
+
+# Kubernetes nodes keep ufw off (HOMELAB-88): an active ufw there would break Cilium.
+- name: Verify ufw is off
+  ansible.builtin.assert:
+    that:
+      - "st.ufw.stdout is search('(?m)^Status: inactive$')"
+    fail_msg: ufw is active on {{ inventory_hostname }}; Kubernetes nodes keep it off.
+  vars:
+    st: "{{ vm_baseline_state_by_name }}"
+  when: not vm_baseline_firewall | bool
+
+# One line per expected rule, as `ufw status verbose` prints it, and nothing else allowed.
+- name: Verify the firewall
+  ansible.builtin.assert:
+    that:
+      - "ufw.stdout is search('(?m)^Status: active$')"
+      - "ufw.stdout is search('(?m)^Default: deny \\(incoming\\), allow \\(outgoing\\)')"
+      - ssh_rules | reject('in', lines) | list == []
+      - ufw.stdout_lines | select('search', 'ALLOW IN') | list | length == ssh_rules | length + vm_baseline_firewall_rules | length
+    fail_msg: >-
+      Firewall on {{ inventory_hostname }} differs: SSH rules missing
+      {{ ssh_rules | reject('in', lines) | list }}, or a rule count other than
+      {{ ssh_rules | length + vm_baseline_firewall_rules | length }}. Review `sudo ufw status verbose`.
+  vars:
+    ufw: "{{ vm_baseline_state_by_name.ufw }}"
+    lines: "{{ ufw.stdout_lines | map('regex_replace', '\\s+', ' ') | map('trim') | list }}"
+    ssh_rules: "{{ vm_baseline_ssh_sources | map('regex_replace', '^(.*)$', '22/tcp ALLOW IN \\1 # ssh') | list }}"
+  when: vm_baseline_firewall | bool
+
+- name: Verify each service rule
+  ansible.builtin.assert:
+    that:
+      - (item.port ~ '/' ~ item.proto ~ ' ALLOW IN ' ~ item.from ~ ' # ' ~ item.comment) in lines
+    fail_msg: "Firewall on {{ inventory_hostname }} lacks {{ item.port }}/{{ item.proto }} from {{ item.from }}."
+    quiet: true
+  vars:
+    lines: "{{ vm_baseline_state_by_name.ufw.stdout_lines | map('regex_replace', '\\s+', ' ') | map('trim') | list }}"
+  loop: "{{ vm_baseline_firewall_rules }}"
+  loop_control:
+    label: "{{ item.port }}/{{ item.proto }} from {{ item.from }}"
+  when: vm_baseline_firewall | bool
+
+- name: Report the guest
+  ansible.builtin.debug:
+    msg:
+      clock_offset_ms: "{{ vm_baseline_clock_offset_ms }}"
+      k8s: "{{ vm_baseline_k8s | bool }}"
+      firewall: "{{ 'ufw active, ' ~ (st.ufw.stdout_lines | select('search', 'ALLOW IN') | list | length) ~ ' rules' if vm_baseline_firewall | bool else 'ufw off (Kubernetes node)' }}"
+  vars:
+    st: "{{ vm_baseline_state_by_name }}"

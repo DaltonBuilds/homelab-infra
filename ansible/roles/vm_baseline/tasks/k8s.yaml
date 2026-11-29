@@ -1,0 +1,50 @@
+---
+# RKE2 and Cilium prerequisites. RKE2 sets some of these itself; setting them here makes
+# them hold from first boot and lets verify check them before RKE2 is installed.
+- name: Load the container networking modules at boot
+  ansible.builtin.copy:
+    content: |
+      # Managed by homelab-infra vm_baseline (HOMELAB-88).
+      overlay
+      br_netfilter
+    dest: /etc/modules-load.d/90-homelab-k8s.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Load the container networking modules now
+  community.general.modprobe:
+    name: "{{ item }}"
+    state: present
+  loop:
+    - overlay
+    - br_netfilter
+
+- name: Set the Kubernetes sysctls
+  ansible.builtin.copy:
+    content: |
+      # Managed by homelab-infra vm_baseline (HOMELAB-88).
+      net.ipv4.ip_forward = 1
+      net.bridge.bridge-nf-call-iptables = 1
+      net.bridge.bridge-nf-call-ip6tables = 1
+      # Many pods each watching files (the defaults run out quickly on a busy node).
+      fs.inotify.max_user_instances = 8192
+      fs.inotify.max_user_watches = 524288
+    dest: /etc/sysctl.d/90-homelab-k8s.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Apply sysctl settings
+
+# systemd's 50-default.conf sets rp_filter on every new interface, which drops traffic on
+# Cilium's lxc* devices. Cilium's system requirements ask for this override, sorted last.
+- name: Exempt Cilium's interfaces from reverse-path filtering
+  ansible.builtin.copy:
+    content: |
+      # Managed by homelab-infra vm_baseline (HOMELAB-88).
+      net.ipv4.conf.lxc*.rp_filter = 0
+    dest: /etc/sysctl.d/99-zzz-override_cilium.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Apply sysctl settings
