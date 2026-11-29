@@ -1,0 +1,47 @@
+---
+- name: Install ufw
+  ansible.builtin.apt:
+    name: ufw
+    cache_valid_time: 3600
+
+# Kubernetes nodes: Cilium and RKE2 own the packet filter, and ufw's chains would fight
+# them, so ufw stays off (decision on HOMELAB-88). This never turns it off on its own:
+# a node with ufw active fails verify instead.
+- name: Allow SSH from management and the workstation
+  community.general.ufw:
+    rule: allow
+    from_ip: "{{ item }}"
+    to_port: "22"
+    proto: tcp
+    comment: ssh
+  loop: "{{ vm_baseline_ssh_sources }}"
+  when: vm_baseline_firewall | bool
+
+- name: Allow this host's services
+  community.general.ufw:
+    rule: allow
+    from_ip: "{{ item.from }}"
+    to_port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ item.comment }}"
+  loop: "{{ vm_baseline_firewall_rules }}"
+  loop_control:
+    label: "{{ item.port }}/{{ item.proto }} from {{ item.from }}"
+  when: vm_baseline_firewall | bool
+
+- name: Deny inbound by default
+  community.general.ufw:
+    default: deny
+    direction: incoming
+  when: vm_baseline_firewall | bool
+
+- name: Allow outbound by default
+  community.general.ufw:
+    default: allow
+    direction: outgoing
+  when: vm_baseline_firewall | bool
+
+- name: Enable the firewall
+  community.general.ufw:
+    state: enabled
+  when: vm_baseline_firewall | bool

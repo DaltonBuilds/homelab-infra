@@ -1,0 +1,9 @@
+---
+# HOMELAB-88: RKE2 + Cilium nodes.
+vm_baseline_k8s: true
+# No host firewall on Kubernetes nodes. RKE2's docs ask for firewalld/ufw to be off, and
+# Cilium programs the packet filter itself (eBPF plus iptables chains that ufw's reloads
+# would reorder or flush). VLAN 50 is reached only through UniFi's inter-VLAN policy, so
+# that is the perimeter for now; Cilium host policies (CiliumClusterwideNetworkPolicy with
+# nodeSelector) are the later per-node filter, once the cluster is up.
+vm_baseline_firewall: false

@@ -1,0 +1,11 @@
+---
+# HOMELAB-88: read-only checks of the vm_baseline on the OpenTofu-created VMs.
+- name: Verify the OpenTofu-created VMs
+  hosts: tofu_vms
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Verify the guest
+      ansible.builtin.include_role:
+        name: vm_baseline
+        tasks_from: verify

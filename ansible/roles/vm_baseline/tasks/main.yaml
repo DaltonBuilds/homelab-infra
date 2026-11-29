@@ -1,0 +1,96 @@
+---
+# HOMELAB-88. The cloud image already ships without swap, with chrony, with password SSH
+# off and with unattended security upgrades; these tasks hold those in place and add the
+# rest. Nothing here reboots the guest or restarts anything but sshd (reload) and chrony.
+- name: Read active swap
+  ansible.builtin.command: /usr/sbin/swapon --noheadings --show=NAME
+  register: vm_baseline_swap
+  changed_when: false
+  check_mode: false
+
+# The kubelet refuses to run with swap on.
+- name: Turn off active swap
+  ansible.builtin.command: /usr/sbin/swapoff -a
+  when: vm_baseline_swap.stdout | trim | length > 0
+
+- name: Keep swap off after reboot
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^([^#\s]\S*\s+\S+\s+swap\s.*)$'
+    replace: '# \1'
+
+# sshd keeps the first value it reads and includes sshd_config.d/*.conf in name order,
+# so 10- wins over the image's 60-cloudimg-settings.conf.
+- name: Disable root and password SSH logins
+  ansible.builtin.copy:
+    content: |
+      # Managed by homelab-infra vm_baseline (HOMELAB-88).
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+    dest: /etc/ssh/sshd_config.d/10-homelab-hardening.conf
+    owner: root
+    group: root
+    mode: '0644'
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload ssh
+
+- name: Set the timezone
+  community.general.timezone:
+    name: "{{ vm_baseline_timezone }}"
+
+- name: Install chrony and unattended-upgrades
+  ansible.builtin.apt:
+    name:
+      - chrony
+      - unattended-upgrades
+    cache_valid_time: 3600
+
+- name: Run chrony
+  ansible.builtin.systemd_service:
+    name: chrony
+    enabled: true
+    state: started
+
+# Security updates install daily; a reboot they need waits for a maintenance window.
+- name: Enable daily unattended upgrades
+  ansible.builtin.copy:
+    content: |
+      // Managed by homelab-infra vm_baseline (HOMELAB-88).
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Never reboot automatically after an upgrade
+  ansible.builtin.copy:
+    content: |
+      // Managed by homelab-infra vm_baseline (HOMELAB-88).
+      Unattended-Upgrade::Automatic-Reboot "false";
+    dest: /etc/apt/apt.conf.d/52homelab-unattended-upgrades
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Install the homelab root in the system trust store
+  ansible.builtin.copy:
+    src: "{{ vm_baseline_root_ca_src }}"
+    dest: /usr/local/share/ca-certificates/{{ vm_baseline_root_ca_name }}.crt
+    owner: root
+    group: root
+    mode: '0644'
+  register: vm_baseline_root_ca
+
+- name: Rebuild the system trust store
+  ansible.builtin.command: /usr/sbin/update-ca-certificates
+  when: vm_baseline_root_ca is changed
+  changed_when: true
+
+- name: Prepare the Kubernetes node
+  ansible.builtin.import_tasks: k8s.yaml
+  when: vm_baseline_k8s | bool
+
+- name: Configure the host firewall
+  ansible.builtin.import_tasks: firewall.yaml

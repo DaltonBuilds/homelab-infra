@@ -1,0 +1,22 @@
+---
+# HOMELAB-88: baseline the OpenTofu-created VMs (homelab-prod nodes and nfs-01), then
+# verify each. Never reboots a guest. Run pve-guest-assets.yaml and tofu apply first.
+- name: Baseline the OpenTofu-created VMs
+  hosts: tofu_vms
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Apply the baseline
+      ansible.builtin.import_role:
+        name: vm_baseline
+
+    - name: Reload ssh and apply sysctls before verifying them
+      ansible.builtin.meta: flush_handlers
+
+    # Check mode predicts changes it did not make, so post-change assertions would fail.
+    - name: Verify the guest
+      ansible.builtin.include_role:
+        name: vm_baseline
+        tasks_from: verify
+      when: not ansible_check_mode
