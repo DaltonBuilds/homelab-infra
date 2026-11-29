@@ -31,13 +31,15 @@ homelab-infra/
 ├── pki/homelab-root-ca.crt          # the root certificate (public)
 ├── pki/homelab-intermediate-2026.crt # the intermediate certificate (public)
 ├── pki/openbao-pki.sh               # OpenBao intermediate CA (pki_int), roles, listener certificates, agent cert auth
+├── openbao/openbao-auth.sh         # KV v2, AppRole policies and roles for OpenTofu and Ansible, credentials into pass
+├── openbao/policies/                # the AppRole policies, applied by openbao-auth.sh
 ├── tailscale/policy.hujson          # tailnet policy, applied by GitHub Actions
 └── .github/workflows/               # tailscale-policy: test on PR, apply on merge
 ```
 
 From the repo root, `mise install` installs the pinned Ansible CLI. `mise.toml` points `ANSIBLE_CONFIG` at `ansible/ansible.cfg`. Galaxy collections install under `ansible/collections/`, which Git ignores: run `mise exec -- ansible-galaxy collection install -r ansible/requirements.yml`. Only `vyos_router` (vyos.vyos, netcommon) and `vault_baseline` (community.general `ufw` and `timezone`) use them; the other roles use only `ansible.builtin`. Shared values live in `inventories/homelab/group_vars/pve.yaml`; per-host differences live in `host_vars/`. See [Ansible structure](docs/ansible-structure.md) for a diagram of how the pieces connect.
 
-`mise run lint` checks that every YAML file starts with `---` and runs shellcheck on `gcp/*.sh`. Install the same check as a Git hook with `mise exec -- pre-commit install`.
+`mise run lint` checks that every YAML file starts with `---` and runs shellcheck on `gcp/*.sh`, `pki/*.sh` and `openbao/*.sh`. Install the same check as a Git hook with `mise exec -- pre-commit install`.
 
 Every host must have a verified SSH host key in `~/.ssh/known_hosts`. If a reinstalled host's key changed, compare the fingerprint shown by `ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub` at its local console before replacing the old entry.
 
@@ -525,6 +527,30 @@ b --diff --limit vault-03
 | OpenBao sealed or unreachable | agent run fails after its retries | the next timer run retries; the certificate has days of headroom |
 | Certificate expired | the agent can't log in with it | `LISTENER_FORCE=1 pki/openbao-pki.sh listener <node>` (it falls back to the node's loopback without verification) |
 | Reload failed | verify: served serial differs from the file's | `systemctl reload openbao`; `journalctl -u openbao-tls` |
+
+## OpenBao AppRole auth
+
+`openbao/openbao-auth.sh` sets up Phase 0.11/0.12 ([HOMELAB-64](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-64)): OpenTofu and Ansible log in with AppRole and read their inputs from KV v2 at `secret/`. Run it from the repo root on the workstation, **on VLAN 10**:
+
+```sh
+openbao/openbao-auth.sh apply                        # KV, policies, AppRole mount and roles, canaries (root token)
+openbao/openbao-auth.sh credentials terraform ansible # secret_ids into pass (root token)
+openbao/openbao-auth.sh check                        # AppRole logins and scope; no root token
+pass git push
+```
+
+`apply` and `credentials` use the root token in the same way as `pki/openbao-pki.sh`: over SSH to the active node's localhost, token piped from `pass` and removed on exit. Run them from a plain terminal. `check` uses only the AppRole credentials.
+
+| AppRole | Policy (`openbao/policies/`) | Reads | Token | Logs in from |
+|---|---|---|---|---|
+| `terraform` | `terraform-provisioner` | `secret/terraform/*` | 1h, 4h max | `192.168.10.0/24` |
+| `ansible` | `ansible-orchestrator` | `secret/ansible/*` | 1h, 4h max | `192.168.10.0/24` |
+
+- **Where logins work.** Both the secret_id and its tokens are bound to VLAN 10 (`APPROLE_CIDRS`). VLAN 40 hosts can't use leaked credentials, and neither can the tailnet: `tailscale/policy.hujson` denies 8200, and ts-router-01 SNATs subnet traffic to its own address. To widen this, change `APPROLE_CIDRS` in the script, rerun `apply`, and say why on the ticket.
+- **Where the credentials live.** In `pass`: `homelab/vault/{terraform,ansible}-role-id` and `-secret-id`. They never touch a file, a command line or the terminal. Both IDs are treated as secret. The secret_id doesn't expire. `credentials` keeps exactly one live per role: it stores the new one, checks `pass` holds it, and only then destroys every older one by accessor. To rotate, run it again. If storing fails, the new secret_id is destroyed and the old one keeps working.
+- **What `check` proves.** For each role it logs in from the workstation and checks the token: policies exactly `default` + its own, TTL ≤ 1h, bound to `APPROLE_CIDRS`. The token reads its own canary (`secret/<role>/canary`, not a secret). Reading the other role's canary and `sys/policies` is denied. It then revokes the token. Finally it sends the same credentials over SSH stdin to a node and logs in from the node's loopback, which must be refused as outside the CIDRs.
+- **KV conventions.** `secret/terraform/*` holds OpenTofu inputs (Proxmox API token, cloud-init). `secret/ansible/*` holds Ansible inputs (for example `rke2/homelab-prod`). `secret/k8s/<cluster>/*` is reserved for ESO (Phase 2.3). Seed values with the root token on a node's localhost, never from a file in this repo.
+- **Left out on purpose.** The guide also grants `ssh/creds/otp-baremetal` (Phase 0.9 is deferred) and gives Ansible `pki_int/issue/internal-services` (no fast-path play issues certificates). Add them back when something needs them.
 
 ## Design references
 

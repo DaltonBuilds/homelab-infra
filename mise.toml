@@ -17,4 +17,4 @@ VAULT_CACERT = "{{config_root}}/pki/homelab-root-ca.crt"
 
 [tasks.lint]
 description = "Require a YAML document start marker; check shell scripts"
-run = ["yamllint .", "shellcheck gcp/*.sh pki/*.sh"]
+run = ["yamllint .", "shellcheck gcp/*.sh pki/*.sh openbao/*.sh"]
