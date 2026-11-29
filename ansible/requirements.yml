@@ -12,3 +12,6 @@ collections:
   # OpenBao VM hardening (HOMELAB-26): ufw and timezone modules.
   - name: community.general
     version: 13.5.0
+  # OpenBao KV lookups from the controller (HOMELAB-80). Needs hvac, pinned in mise.toml.
+  - name: community.hashi_vault
+    version: 7.1.0

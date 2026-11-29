@@ -33,6 +33,7 @@ homelab-infra/
 ├── pki/openbao-pki.sh               # OpenBao intermediate CA (pki_int), roles, listener certificates, agent cert auth
 ├── openbao/openbao-auth.sh         # KV v2, AppRole policies and roles for OpenTofu and Ansible, credentials into pass
 ├── openbao/lib.sh                   # shared helpers: SSH to the active node, root login, AppRole login
+├── openbao/with-approle.sh          # runs one command with a short-lived AppRole token (Ansible, scripts)
 ├── openbao/policies/                # the AppRole policies, applied by openbao-auth.sh
 ├── tofu/tofu.sh                     # runs OpenTofu with the state passphrase and an AppRole token from pass
 ├── tofu/proxmox-token.sh            # tofu@pve, pool-scoped roles and ACLs, its API token into OpenBao KV
@@ -43,7 +44,7 @@ homelab-infra/
 └── .github/workflows/               # tailscale-policy: test on PR, apply on merge
 ```
 
-From the repo root, `mise install` installs the pinned Ansible CLI. `mise.toml` points `ANSIBLE_CONFIG` at `ansible/ansible.cfg`. Galaxy collections install under `ansible/collections/`, which Git ignores: run `mise exec -- ansible-galaxy collection install -r ansible/requirements.yml`. Only `vyos_router` (vyos.vyos, netcommon) and `vault_baseline` (community.general `ufw` and `timezone`) use them; the other roles use only `ansible.builtin`. Shared values live in `inventories/homelab/group_vars/pve.yaml`; per-host differences live in `host_vars/`. See [Ansible structure](docs/ansible-structure.md) for a diagram of how the pieces connect.
+From the repo root, `mise install` installs the pinned Ansible CLI. `mise.toml` points `ANSIBLE_CONFIG` at `ansible/ansible.cfg`. Galaxy collections install under `ansible/collections/`, which Git ignores: run `mise exec -- ansible-galaxy collection install -r ansible/requirements.yml`. Only `vyos_router` (vyos.vyos, netcommon), `vault_baseline` (community.general `ufw` and `timezone`) and OpenBao lookups (community.hashi_vault) use them; the other roles use only `ansible.builtin`. Shared values live in `inventories/homelab/group_vars/pve.yaml`; per-host differences live in `host_vars/`. See [Ansible structure](docs/ansible-structure.md) for a diagram of how the pieces connect.
 
 `mise run lint` checks that every YAML file starts with `---` and runs shellcheck on `gcp/*.sh`, `pki/*.sh` and `openbao/*.sh`. Install the same check as a Git hook with `mise exec -- pre-commit install`.
 
@@ -558,6 +559,22 @@ If your password store is a git repository, `pass git push` afterwards. Either w
 - **What `check` proves.** For each role it logs in from the workstation and checks the token: policies exactly `default` + its own, TTL ≤ 1h, bound to `APPROLE_CIDRS`. The token reads its own canary (`secret/<role>/canary`, not a secret). Reading the other role's canary and `sys/policies` is denied. It then revokes the token. Finally it sends the same credentials over SSH stdin to a node and logs in from the node's loopback, which must be refused as outside the CIDRs.
 - **KV conventions.** `secret/terraform/*` holds OpenTofu inputs (Proxmox API token, cloud-init). `secret/ansible/*` holds Ansible inputs (for example `rke2/homelab-prod`). `secret/k8s/<cluster>/*` is reserved for ESO (Phase 2.3). Seed values with the root token on a node's localhost, never from a file in this repo.
 - **Left out on purpose.** The guide also grants `ssh/creds/otp-baremetal` (Phase 0.9 is deferred) and gives Ansible `pki_int/issue/internal-services` (no fast-path play issues certificates). Add them back when something needs them.
+
+### Ansible and OpenBao
+
+Ansible reads OpenBao KV with `community.hashi_vault` ([HOMELAB-80](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-80)). Lookups run on the controller, the workstation, so they need VLAN 10. Run the playbook through the login helper:
+
+```sh
+openbao/with-approle.sh ansible -- mise exec -- ansible-playbook ansible/playbooks/openbao-canary.yaml
+```
+
+`openbao/with-approle.sh ROLE -- COMMAND` logs in as the AppRole with credentials from `pass`. It gives the token, address and CA to that one command, both as `VAULT_*` and as `ANSIBLE_HASHI_VAULT_*`, and revokes the token when the command exits. It also sets `no_proxy='*'`, because on macOS `hvac` reading the system proxy settings kills forked Ansible workers ("A worker was found in a dead state").
+
+`openbao-canary.yaml` changes nothing. It reads `secret/ansible/canary` with `no_log` and checks its content without printing it. It then requires that `secret/terraform/canary` is refused with a permission error; a network error doesn't count.
+
+`hvac` comes with `ansible-core` through `uvx_args` in `mise.toml`. mise doesn't rebuild an installed tool when only its arguments change, so after pulling this change run `mise install -f ansible-core`, and install the collections again (`ansible-galaxy collection install -r ansible/requirements.yml`).
+
+**pass or OpenBao?** New roles read their secrets from OpenBao KV under `secret/ansible/*` (for example the RKE2 join token at `secret/ansible/rke2/homelab-prod`), seeded with the root token. Secrets that OpenBao itself depends on stay in `pass`: the GCP unseal key and the root token. So do bootstrap secrets used before OpenBao exists, such as Tailscale enrollment keys, which are supplied per run. Existing `pass` lookups aren't converted.
 
 ## OpenTofu
 
