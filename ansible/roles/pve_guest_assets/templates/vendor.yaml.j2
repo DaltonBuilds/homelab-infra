@@ -1,0 +1,8 @@
+#cloud-config
+# {{ ansible_managed }}
+# Every OpenTofu guest (HOMELAB-82): the guest agent lets Proxmox and OpenTofu read the
+# guest's addresses. Upgrades run from Ansible (vm_baseline), not first boot.
+packages:
+  - qemu-guest-agent
+runcmd:
+  - [systemctl, start, qemu-guest-agent]
