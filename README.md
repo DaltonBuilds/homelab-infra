@@ -560,4 +560,21 @@ If your password store is a git repository, `pass git push` afterwards. Either w
 
 ## Secrets
 
-Credentials stay outside Git. See `.gitignore`.
+Credentials stay outside Git. See `.gitignore`. Secrets are supplied at run time, from `pass` on the workstation or from OpenBao.
+
+### Credentials in pass
+
+Phase 0.12 ([HOMELAB-67](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-67)). Only entry names are listed here. Never print an entry's contents.
+
+| Entry | Holds | Read by | Rotate |
+|---|---|---|---|
+| `homelab/vault/recovery-keys` | JSON: OpenBao root token and the Shamir recovery keys (paper copy in the safe) | `pki/openbao-pki.sh`, `openbao/openbao-auth.sh apply`/`credentials` (`.root_token` only) | Not routinely. A new root token comes from `bao operator generate-root` with the recovery keys; see `openbao-unseal-recovery.md` in homelab-odyssey |
+| `homelab/vault/gcp-kms-sa` | GCP service-account key for auto-unseal | `vault_baseline` (only when a node lacks the file) | `gcp/vault-kms.sh`, then `-e vault_baseline_gcp_kms_rotate=true` |
+| `homelab/pki/root-ca-key` | Offline root CA private key (encrypted copy in the safe) | `pki/root-ca.sh` | Never. A new root means a new ceremony |
+| `homelab/vault/terraform-role-id`, `terraform-secret-id` | AppRole for OpenTofu | OpenTofu runs (Phase 1.1) | `openbao/openbao-auth.sh credentials terraform` |
+| `homelab/vault/ansible-role-id`, `ansible-secret-id` | AppRole for Ansible | Ansible runs (Phase 1.2) | `openbao/openbao-auth.sh credentials ansible` |
+| `homelab/kubeconfig/homelab-prod` | Admin kubeconfig (reserved; filled in Phase 1.12) | kubectl helper | Re-fetch from the control plane |
+
+Tailscale enrollment keys aren't stored. They're single-use and passed as `TS_AUTHKEY` for one run.
+
+**Back up the store.** `~/.password-store` holds the root token and the root CA key as well as the reissuable AppRole credentials. It must be covered by an off-workstation backup. It isn't a git repository, so no `pass git push`; `pass git init` with a private remote is an option, but a remote shows entry names, though never contents. The GPG private key is needed to read any of it, so back that up separately and keep it offline.
