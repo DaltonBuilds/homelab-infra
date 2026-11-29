@@ -1,0 +1,63 @@
+---
+# HOMELAB-80: prove that Ansible reads OpenBao KV as the ansible AppRole, and nothing else.
+# Run on VLAN 10 through the login helper, which supplies a short-lived token:
+#   openbao/with-approle.sh ansible -- mise exec -- ansible-playbook ansible/playbooks/openbao-canary.yaml
+# Lookups run on the controller; no host is contacted. Changes nothing.
+- name: OpenBao KV from Ansible
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    canary_mount: secret
+  tasks:
+    - name: Require the helper's token
+      ansible.builtin.assert:
+        that:
+          - lookup('ansible.builtin.env', 'ANSIBLE_HASHI_VAULT_TOKEN') | length > 0
+        fail_msg: Run through openbao/with-approle.sh ansible -- ...
+        quiet: true
+
+    - name: Read the ansible canary
+      ansible.builtin.set_fact:
+        canary_own: "{{ lookup('community.hashi_vault.vault_kv2_get', 'ansible/canary', engine_mount_point=canary_mount) }}"
+      no_log: true
+
+    - name: Check its content without printing it
+      ansible.builtin.assert:
+        that:
+          - canary_own.secret.purpose is search('ansible AppRole only')
+        fail_msg: secret/ansible/canary is missing or unexpected (run openbao/openbao-auth.sh apply)
+        quiet: true
+
+    - name: Try the terraform canary, which the policy denies
+      block:
+        - name: Read the terraform canary
+          ansible.builtin.set_fact:
+            canary_other: "{{ lookup('community.hashi_vault.vault_kv2_get', 'terraform/canary', engine_mount_point=canary_mount) }}"
+          no_log: true
+
+        - name: Fail, because the read succeeded
+          ansible.builtin.fail:
+            msg: The ansible AppRole read secret/terraform/canary; ansible-orchestrator must deny it.
+          register: canary_breach
+      rescue:
+        - name: Stop if the read succeeded
+          ansible.builtin.fail:
+            msg: The ansible AppRole read secret/terraform/canary; ansible-orchestrator must deny it.
+          when: canary_breach is defined and canary_breach is failed
+
+        # Only a permission denial counts; a network or TLS error isn't proof of anything.
+        - name: Stop unless OpenBao refused the read
+          ansible.builtin.fail:
+            msg: "Reading secret/terraform/canary failed for another reason: {{ ansible_failed_result.msg | default('unknown') }}"
+          when: ansible_failed_result.msg | default('') is not search('(?i)permission denied|403')
+
+        - name: Note the denial
+          ansible.builtin.debug:
+            msg: secret/terraform/canary denied, as it must be
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg: >-
+          ok: read secret/ansible/canary as the ansible AppRole (version
+          {{ canary_own.metadata.version }}); secret/terraform/* denied.
