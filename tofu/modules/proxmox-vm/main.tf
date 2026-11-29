@@ -10,11 +10,13 @@ terraform {
 
 resource "proxmox_virtual_environment_vm" "this" {
   name        = var.name
-  description = coalesce(var.description, "Managed by homelab-infra tofu/ (tofu/guests.yaml).")
-  tags        = sort(distinct(concat(["tofu"], var.tags)))
+  description = coalesce(var.description, "Managed by homelab-infra tofu/ (tofu/guests.yaml, environment ${var.environment}).")
   node_name   = var.node
   vm_id       = var.vm_id
-  pool_id     = var.pool
+  # No tags: Proxmox checks tag permission on /vms/<id> before it adds a new guest to its
+  # pool (GuestHelpers::assert_tag_permissions), so a pool-scoped token can't set tags at
+  # create. Pool membership and the description mark the guest as OpenTofu's.
+  pool_id = var.pool
 
   on_boot = true
   started = true

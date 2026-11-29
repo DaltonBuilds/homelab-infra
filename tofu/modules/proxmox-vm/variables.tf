@@ -101,12 +101,12 @@ variable "pool" {
   default     = "tofu"
 }
 
+variable "environment" {
+  description = "The tofu/environments directory that owns the guest; shown in its description."
+  type        = string
+}
+
 variable "description" {
   type    = string
   default = ""
-}
-
-variable "tags" {
-  type    = list(string)
-  default = []
 }

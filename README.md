@@ -608,7 +608,7 @@ Every guest OpenTofu creates is listed once, in `tofu/guests.yaml` ([HOMELAB-82]
    - fixed memory, a serial console, the guest agent enabled;
    - Proxmox-generated user data with your user and key and no password.
 
-   It needs no SSH and no rights beyond the pool-scoped token.
+   It needs no SSH and no rights beyond the pool-scoped token. Guests get **no tags**: Proxmox checks tag permission on `/vms/<id>` before it adds a new guest to its pool, so a pool-scoped token can't tag at create. Pool `tofu` and the description (which names the environment) mark them instead.
 
 ```sh
 mise exec -- ansible-playbook ansible/playbooks/pve-guest-assets.yaml --limit pve-04 --diff
