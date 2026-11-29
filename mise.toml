@@ -5,6 +5,8 @@
 ansible-core = { version = "2.21.4", uvx_args = "--with paramiko==5.1.0" }
 # Same release as the cluster (group_vars/vault.yaml); 2.6.x until ADR-006 clears 2.7.
 openbao = "2.6.5"
+# HOMELAB-77: OpenTofu for guest provisioning; tofu/environments/_shared/versions.tf pins ~> 1.13.0.
+opentofu = "1.13.10"
 shellcheck = "0.11.0"
 # Keep yamllint on the same release as .pre-commit-config.yaml.
 pre-commit = "4.6.2"
@@ -16,5 +18,13 @@ ANSIBLE_CONFIG = "{{config_root}}/ansible/ansible.cfg"
 VAULT_CACERT = "{{config_root}}/pki/homelab-root-ca.crt"
 
 [tasks.lint]
-description = "Require a YAML document start marker; check shell scripts"
-run = ["yamllint .", "shellcheck gcp/*.sh pki/*.sh openbao/*.sh"]
+description = "Require a YAML document start marker; check shell scripts; check OpenTofu formatting"
+run = [
+  "yamllint .",
+  "shellcheck gcp/*.sh pki/*.sh openbao/*.sh tofu/*.sh",
+  "tofu fmt -check -recursive tofu",
+]
+
+[tasks.tofu-validate]
+description = "Initialise and validate every OpenTofu environment (downloads the locked providers)"
+run = "for e in tofu/environments/*/; do case $e in */_shared/) continue ;; esac; tofu -chdir=$e init -input=false -backend=false >/dev/null && tofu -chdir=$e validate || exit 1; done"

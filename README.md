@@ -33,6 +33,9 @@ homelab-infra/
 ├── pki/openbao-pki.sh               # OpenBao intermediate CA (pki_int), roles, listener certificates, agent cert auth
 ├── openbao/openbao-auth.sh         # KV v2, AppRole policies and roles for OpenTofu and Ansible, credentials into pass
 ├── openbao/policies/                # the AppRole policies, applied by openbao-auth.sh
+├── tofu/tofu.sh                     # runs OpenTofu with the state passphrase and an AppRole token from pass
+├── tofu/environments/               # homelab-prod, storage; _shared/ holds versions, encryption, providers
+├── tofu/modules/                    # proxmox-vm (Phase 1.3a)
 ├── tailscale/policy.hujson          # tailnet policy, applied by GitHub Actions
 └── .github/workflows/               # tailscale-policy: test on PR, apply on merge
 ```
@@ -552,6 +555,25 @@ If your password store is a git repository, `pass git push` afterwards. Either w
 - **What `check` proves.** For each role it logs in from the workstation and checks the token: policies exactly `default` + its own, TTL ≤ 1h, bound to `APPROLE_CIDRS`. The token reads its own canary (`secret/<role>/canary`, not a secret). Reading the other role's canary and `sys/policies` is denied. It then revokes the token. Finally it sends the same credentials over SSH stdin to a node and logs in from the node's loopback, which must be refused as outside the CIDRs.
 - **KV conventions.** `secret/terraform/*` holds OpenTofu inputs (Proxmox API token, cloud-init). `secret/ansible/*` holds Ansible inputs (for example `rke2/homelab-prod`). `secret/k8s/<cluster>/*` is reserved for ESO (Phase 2.3). Seed values with the root token on a node's localhost, never from a file in this repo.
 - **Left out on purpose.** The guide also grants `ssh/creds/otp-baremetal` (Phase 0.9 is deferred) and gives Ansible `pki_int/issue/internal-services` (no fast-path play issues certificates). Add them back when something needs them.
+
+## OpenTofu
+
+OpenTofu provisions guests only, never hypervisors or cluster membership (Phase 1.1, [HOMELAB-76](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-76)). Each environment in `tofu/environments/` is a root module with its own local state. `versions.tf`, `encryption.tf` and `providers.tf` are symlinks to `_shared/`, so one edit covers every environment. Each environment commits its `.terraform.lock.hcl`.
+
+Always run it through the wrapper, from the repo root:
+
+```sh
+tofu/tofu.sh passphrase-init                 # once: state passphrase into pass
+tofu/tofu.sh homelab-prod init
+tofu/tofu.sh homelab-prod plan               # on VLAN 10: logs in with the terraform AppRole
+mise run tofu-validate                       # init -backend=false + validate in every environment
+```
+
+- **State encryption.** State and saved plans are encrypted with AES-GCM (OpenTofu's native encryption, `enforced`, so it never writes plain text). The key is derived with PBKDF2 from `pass` `homelab/tofu/state-passphrase`, which the wrapper passes as `TF_VAR_state_passphrase`. `passphrase-init` refuses to replace an existing passphrase: that would make the state unreadable.
+- **Where state lives.** It stays local: `tofu/environments/<env>/terraform.tfstate`, ignored by Git. This repo is public, so state isn't committed, even encrypted. It's backed up with the workstation, together with the password store; both are needed to read it. It moves to a Garage S3 backend when Garage lands (deferred). If state is lost, the guests keep running and can be imported again.
+- **OpenBao.** `plan`, `apply`, `destroy`, `import`, `refresh` and `console` log in with the terraform AppRole: credentials piped from `pass`, the token exported to `tofu` only and revoked when it exits. Logins work from VLAN 10 only (see [OpenBao AppRole auth](#openbao-approle-auth)). The provider doesn't create child tokens (`skip_child_token`).
+- **Proxmox.** The endpoint and API token are read from KV `secret/terraform/proxmox` as an **ephemeral** resource, so they're never written to state or plans. HOMELAB-78 creates the token and seeds it.
+- **Guest IDs.** Don't manage or reuse 110/111 (Tailscale) or 120–122 (OpenBao) until they're imported ([HOMELAB-86](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-86)).
 
 ## Design references
 
