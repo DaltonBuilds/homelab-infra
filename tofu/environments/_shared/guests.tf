@@ -14,17 +14,17 @@ module "guest" {
   source   = "../../modules/proxmox-vm"
   for_each = local.guests
 
-  name  = each.key
-  node  = each.value.node
-  vm_id = each.value.vm_id
-  mac   = each.value.mac
+  name        = each.key
+  environment = local.environment
+  node        = each.value.node
+  vm_id       = each.value.vm_id
+  mac         = each.value.mac
   # VLAN 40 is native on the host ports: untagged.
   vlan          = each.value.vlan == 40 ? null : each.value.vlan
   cores         = each.value.cores
   memory_mb     = each.value.memory_mb
   disk_gb       = each.value.disk_gb
   data_disks_gb = try(each.value.data_disks_gb, [])
-  tags          = concat([local.environment], try(each.value.tags, []))
 
   image_file_id        = "local:import/${local.guest_defaults.image.file}"
   network_data_file_id = "local:snippets/${each.key}-network.yaml"
