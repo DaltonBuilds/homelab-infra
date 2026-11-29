@@ -22,25 +22,15 @@ set -euo pipefail
 umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OPENBAO_NODES="${OPENBAO_NODES:-192.168.40.20 192.168.40.21 192.168.40.22}"
-OPENBAO_SSH_USER="${OPENBAO_SSH_USER:-dalton}"
-OPENBAO_SSH="${OPENBAO_SSH:-ssh}"     # overridable for tests
-OPENBAO_PASS="${OPENBAO_PASS:-pass}"  # overridable for tests
-OPENBAO_ROOT_TOKEN_ENTRY="${OPENBAO_ROOT_TOKEN_ENTRY:-homelab/vault/recovery-keys}"
-# How a node reaches its own API (HOMELAB-55 put every listener on TLS), and how the
-# workstation reaches a node: by IP, which the listener certificates carry as a SAN.
-OPENBAO_NODE_ENV="${OPENBAO_NODE_ENV:-VAULT_ADDR=https://127.0.0.1:8200 VAULT_CACERT=/etc/openbao/ca.pem}"
-OPENBAO_ADDR_TEMPLATE="${OPENBAO_ADDR_TEMPLATE:-https://%s:8200}"
-export VAULT_CACERT="${VAULT_CACERT:-$ROOT_DIR/pki/homelab-root-ca.crt}"
+# shellcheck source=openbao/lib.sh
+. "$ROOT_DIR/openbao/lib.sh"
+trap logout EXIT
 POLICY_DIR="$ROOT_DIR/openbao/policies"
 # Where an AppRole may log in from. Tailscale can't reach 8200 (tailscale/policy.hujson denies
 # it, and subnet routes are SNATed to ts-router-01), so the workstation's VLAN only.
 APPROLE_CIDRS="${APPROLE_CIDRS:-192.168.10.0/24}"
 KV_MOUNT="secret"
 ROLES="terraform ansible"
-
-die() { echo "error: $*" >&2; exit 1; }
-say() { echo "$*" >&2; }
 
 # Each role's policy and KV prefix. The policy names follow the build guide.
 role_policy() {
@@ -53,45 +43,6 @@ role_policy() {
 role_prefix() { role_policy "$1" >/dev/null; echo "$1"; }
 role_id_entry() { echo "homelab/vault/$1-role-id"; }
 secret_id_entry() { echo "homelab/vault/$1-secret-id"; }
-
-NODE=""
-LOGGED_IN=0
-
-on_node() {
-  # shellcheck disable=SC2029  # expanding on the client side is the point
-  "$OPENBAO_SSH" "${OPENBAO_SSH_USER}@${NODE}" "$(printf '%q ' "$@")"
-}
-# shellcheck disable=SC2086  # OPENBAO_NODE_ENV holds VAR=value words
-bao_() { on_node env $OPENBAO_NODE_ENV bao "$@"; }
-pass_() { "$OPENBAO_PASS" "$@"; }
-
-logout() {
-  if [[ $LOGGED_IN -eq 1 ]]; then
-    on_node rm -f .vault-token || say "warning: remove ~/.vault-token on $NODE by hand"
-    LOGGED_IN=0
-  fi
-}
-trap logout EXIT
-
-find_active() {
-  local n leader
-  for n in $OPENBAO_NODES; do
-    NODE="$n"
-    leader="$(bao_ read -format=json sys/leader 2>/dev/null)" || continue
-    if jq -e '.data.ha_enabled == false or .data.is_self == true' >/dev/null <<<"$leader"; then
-      say "active node: $NODE"
-      return 0
-    fi
-  done
-  die "no active node among $OPENBAO_NODES"
-}
-
-login() {
-  pass_ ls "$OPENBAO_ROOT_TOKEN_ENTRY" >/dev/null 2>&1 || die "pass entry $OPENBAO_ROOT_TOKEN_ENTRY not found"
-  LOGGED_IN=1
-  pass_ show "$OPENBAO_ROOT_TOKEN_ENTRY" | jq -r '.root_token // empty' | bao_ login -no-print - >/dev/null \
-    || die "bao login failed on $NODE"
-}
 
 # --- apply -------------------------------------------------------------------------------
 
@@ -241,43 +192,13 @@ credentials() {
 
 # --- check -------------------------------------------------------------------------------
 
-# The AppRole login body, built from pass on stdout. jq reads the values from stdin, so they
-# never become arguments.
-creds_json() {
-  local r="$1"
-  if ! pass_ ls "$(role_id_entry "$r")" >/dev/null 2>&1 || ! pass_ ls "$(secret_id_entry "$r")" >/dev/null 2>&1; then
-    die "$r: pass has no credentials; run credentials $r"
-  fi
-  { pass_ show "$(role_id_entry "$r")" | head -n 1; pass_ show "$(secret_id_entry "$r")" | head -n 1; } \
-    | jq -Rn '[inputs] | {role_id: .[0], secret_id: .[1]}'
-}
-
-# Any node: a standby forwards the login to the active node.
-find_reachable() {
-  local n
-  for n in $OPENBAO_NODES; do
-    # shellcheck disable=SC2059  # the template is ours
-    if curl -s -o /dev/null --cacert "$VAULT_CACERT" "$(printf "$OPENBAO_ADDR_TEMPLATE" "$n")/v1/sys/health"; then
-      NODE="$n"
-      export VAULT_ADDR
-      # shellcheck disable=SC2059
-      VAULT_ADDR="$(printf "$OPENBAO_ADDR_TEMPLATE" "$n")"
-      say "checking against $VAULT_ADDR"
-      return 0
-    fi
-  done
-  die "no node answers over TLS from here (VAULT_CACERT=$VAULT_CACERT); run check on the LAN"
-}
-
 check_role() {
   local r="$1" p prefix other token out
   p="$(role_policy "$r")"
   prefix="$(role_prefix "$r")"
   for other in $ROLES; do [[ "$other" != "$r" ]] && break; done
 
-  token="$(creds_json "$r" | bao write -format=json auth/approle/login - | jq -r '.auth.client_token // empty')" \
-    || die "$r: AppRole login failed from this address"
-  [[ -n "$token" ]] || die "$r: AppRole login returned no token"
+  token="$(approle_token "$r")"
 
   out="$(jq -cn \
     --argjson t "$(VAULT_TOKEN="$token" bao token lookup -format=json)" \
@@ -307,7 +228,7 @@ check_role() {
 check_refused_outside_cidrs() {
   local r="$1" rc=0 out
   # shellcheck disable=SC2016,SC2086  # expanded on the node; OPENBAO_NODE_ENV is VAR=value words
-  out="$(creds_json "$r" | on_node bash -c '
+  out="$(approle_creds_json "$r" | on_node bash -c '
     if body=$(env "$@" bao write -format=json auth/approle/login - 2>&1); then
       t=$(printf "%s" "$body" | jq -r ".auth.client_token")
       VAULT_TOKEN=$t env "$@" bao token revoke -self >/dev/null 2>&1
