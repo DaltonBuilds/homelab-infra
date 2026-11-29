@@ -32,14 +32,60 @@ defaults:
     "60": 192.168.60.1
 
 guests:
-  # Rehearsal for prod-cp-01 (same node, VLAN and address); destroy before 1.3b.
-  scratch-01:
-    environment: scratch
+  # homelab-prod (HOMELAB-83). The M920q hosts (pve-04/05/06) have 15.5 GiB and a 141 GiB
+  # local-lvm thin pool, so 12 GiB / 100G leaves ~1.6 GiB for Proxmox and QEMU and ~40G of
+  # pool. prod-w-03 on pve-01 matches them so the workers are interchangeable.
+  prod-cp-01:
+    environment: homelab-prod
     node: pve-04
-    vm_id: 900
-    mac: "BC:24:11:F0:03:84"
+    vm_id: 201
+    mac: "BC:24:11:F0:00:C9"
     vlan: 50
     address: 192.168.50.30
+    cores: 4
+    memory_mb: 12288
+    disk_gb: 100
+  prod-w-01:
+    environment: homelab-prod
+    node: pve-05
+    vm_id: 202
+    mac: "BC:24:11:F0:00:CA"
+    vlan: 50
+    address: 192.168.50.31
+    cores: 4
+    memory_mb: 12288
+    disk_gb: 100
+  prod-w-02:
+    environment: homelab-prod
+    node: pve-06
+    vm_id: 203
+    mac: "BC:24:11:F0:00:CB"
+    vlan: 50
+    address: 192.168.50.32
+    cores: 4
+    memory_mb: 12288
+    disk_gb: 100
+  prod-w-03:
+    environment: homelab-prod
+    node: pve-01
+    vm_id: 204
+    mac: "BC:24:11:F0:00:CC"
+    vlan: 50
+    address: 192.168.50.33
+    cores: 4
+    memory_mb: 12288
+    disk_gb: 100
+
+  # storage (HOMELAB-84). scsi1 is the data disk for the ZFS pool; pve-01's thin pool is
+  # 1.75 TiB, so 1 TiB leaves ~700G for the other guests and snapshots. Grow it later.
+  nfs-01:
+    environment: storage
+    node: pve-01
+    vm_id: 130
+    mac: "BC:24:11:F0:00:82"
+    vlan: 40
+    address: 192.168.40.51
     cores: 2
-    memory_mb: 2048
+    memory_mb: 4096
     disk_gb: 20
+    data_disks_gb: [1024]
