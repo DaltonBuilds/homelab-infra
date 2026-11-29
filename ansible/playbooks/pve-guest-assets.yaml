@@ -1,0 +1,12 @@
+---
+# HOMELAB-82: stage the cloud image and cloud-init snippets that OpenTofu's guests need,
+# on the PVE nodes listed in tofu/guests.yaml. Run it before `tofu/tofu.sh <env> apply`.
+# Adds files under /var/lib/vz only. Nodes with no OpenTofu guests are left alone.
+#   mise exec -- ansible-playbook ansible/playbooks/pve-guest-assets.yaml --limit pve-04 --diff
+- name: OpenTofu guest assets
+  hosts: pve
+  gather_facts: false
+  tasks:
+    - name: Stage the assets
+      ansible.builtin.import_role:
+        name: pve_guest_assets

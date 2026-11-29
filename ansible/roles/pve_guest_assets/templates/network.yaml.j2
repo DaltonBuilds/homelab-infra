@@ -1,0 +1,19 @@
+---
+# {{ ansible_managed }}
+# {{ item.key }} (guest {{ item.value.vm_id }}), from tofu/guests.yaml. Matches the NIC by
+# the MAC OpenTofu sets, without renaming it (HOMELAB-25).
+network:
+  version: 2
+  ethernets:
+    primary:
+      match:
+        macaddress: "{{ item.value.mac | lower }}"
+      addresses:
+        - {{ item.value.address }}/{{ item.value.address_prefix | default(pve_guest_assets_defaults.address_prefix) }}
+      routes:
+        - to: default
+          via: {{ pve_guest_assets_gateway }}
+      nameservers:
+        addresses: ["{{ pve_guest_assets_gateway }}"]
+        search:
+          - {{ item.value.domain | default(pve_guest_assets_defaults.domain) }}

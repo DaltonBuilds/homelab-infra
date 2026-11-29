@@ -1,0 +1,7 @@
+---
+# HOMELAB-82: what OpenTofu guests need on their PVE node before `tofu apply`.
+pve_guest_assets_guests_file: "{{ playbook_dir }}/../../tofu/guests.yaml"
+pve_guest_assets_import_dir: /var/lib/vz/import
+pve_guest_assets_snippet_dir: /var/lib/vz/snippets
+# Shared by every OpenTofu guest: installs the guest agent on first boot.
+pve_guest_assets_vendor_snippet: guest-agent-vendor.yaml

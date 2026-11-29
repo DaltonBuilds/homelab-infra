@@ -22,6 +22,7 @@ homelab-infra/
 │       ├── pve_update/              # gated one-host-at-a-time upgrade and reboot
 │       ├── pve_network/             # declared /etc/network/interfaces with automatic rollback
 │       ├── pve_gpu/                 # pve-07 GPU inspect, preflight, configure, verify
+│       ├── pve_guest_assets/        # cloud image and cloud-init snippets for OpenTofu guests (tofu/guests.yaml)
 │       ├── ts_router/               # Tailscale subnet router container on pve-03
 │       ├── vyos_router/             # VyOS VRRP next hop and BGP on bgp-01/bgp-02
 │       ├── vault_vm/                # OpenBao VMs vault-01/02/03: create, check, bootstrap
@@ -38,8 +39,9 @@ homelab-infra/
 ├── tofu/tofu.sh                     # runs OpenTofu with the state passphrase and an AppRole token from pass
 ├── tofu/proxmox-token.sh            # tofu@pve, pool-scoped roles and ACLs, its API token into OpenBao KV
 ├── pki/pve-root-ca.crt              # the Proxmox cluster CA (public), trusted by the workstation
-├── tofu/environments/               # homelab-prod, storage; _shared/ holds versions, encryption, providers
-├── tofu/modules/                    # proxmox-vm (Phase 1.3a)
+├── tofu/environments/               # homelab-prod, storage, scratch; _shared/ holds versions, encryption, providers, guests
+├── tofu/guests.yaml                 # every OpenTofu guest: node, ID, MAC, VLAN, address, size (read by tofu and Ansible)
+├── tofu/modules/proxmox-vm/         # one guest from the staged cloud image, in pool tofu
 ├── tailscale/policy.hujson          # tailnet policy, applied by GitHub Actions
 └── .github/workflows/               # tailscale-policy: test on PR, apply on merge
 ```
@@ -578,7 +580,7 @@ openbao/with-approle.sh ansible -- mise exec -- ansible-playbook ansible/playboo
 
 ## OpenTofu
 
-OpenTofu provisions guests only, never hypervisors or cluster membership (Phase 1.1, [HOMELAB-76](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-76)). Each environment in `tofu/environments/` is a root module with its own local state. `versions.tf`, `encryption.tf` and `providers.tf` are symlinks to `_shared/`, so one edit covers every environment. Each environment commits its `.terraform.lock.hcl`.
+OpenTofu provisions guests only, never hypervisors or cluster membership (Phase 1.1, [HOMELAB-76](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-76)). Each environment in `tofu/environments/` is a root module with its own local state. `versions.tf`, `encryption.tf`, `providers.tf` and `guests.tf` are symlinks to `_shared/`, so one edit covers every environment. Each environment commits its `.terraform.lock.hcl`.
 
 Always run it through the wrapper, from the repo root:
 
@@ -594,6 +596,28 @@ mise run tofu-validate                       # init -backend=false + validate in
 - **OpenBao.** `plan`, `apply`, `destroy`, `import`, `refresh` and `console` log in with the terraform AppRole: credentials piped from `pass`, the token exported to `tofu` only and revoked when it exits. Logins work from VLAN 10 only (see [OpenBao AppRole auth](#openbao-approle-auth)). The provider doesn't create child tokens (`skip_child_token`).
 - **Proxmox.** The endpoint and API token are read from KV `secret/terraform/proxmox` as an **ephemeral** resource, so they're never written to state or plans. See [Proxmox API token](#proxmox-api-token).
 - **Guest IDs.** Don't manage or reuse 110/111 (Tailscale) or 120–122 (OpenBao) until they're imported ([HOMELAB-86](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-86)).
+
+### Guests
+
+Every guest OpenTofu creates is listed once, in `tofu/guests.yaml` ([HOMELAB-82](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-82)): node, guest ID, MAC, VLAN, address and size. Both tools read it:
+
+1. **Ansible** (`pve-guest-assets.yaml`, role `pve_guest_assets`) stages what each node's guests need under `/var/lib/vz`. That's the pinned Ubuntu cloud image (`local:import/`, checksum verified), the shared `guest-agent-vendor.yaml`, which installs the guest agent on first boot, and one `<name>-network.yaml` per guest. The network snippet matches the NIC by its MAC and doesn't rename it. Proxmox's own `ipconfig` can't be used: it renames the NIC to `eth0`, which fails on Ubuntu 26.04's first boot and leaves the guest on DHCP (HOMELAB-25). The play also checks that guest IDs, MACs and addresses are unique and that no reserved ID is used. It adds files only.
+2. **OpenTofu** (`tofu/environments/<env>/guests.tf`, a link to `_shared/guests.tf`) creates the guests whose `environment` matches the directory name, using `tofu/modules/proxmox-vm`:
+   - in pool `tofu`, with the fixed MAC and the VLAN tag (none for VLAN 40);
+   - the disk imported from the staged image and grown to size, on `local-lvm`;
+   - fixed memory, a serial console, the guest agent enabled;
+   - Proxmox-generated user data with your user and key and no password.
+
+   It needs no SSH and no rights beyond the pool-scoped token.
+
+```sh
+mise exec -- ansible-playbook ansible/playbooks/pve-guest-assets.yaml --limit pve-04 --diff
+tofu/tofu.sh scratch init
+tofu/tofu.sh scratch plan
+tofu/tofu.sh scratch apply
+```
+
+Guest IDs: 130–139 storage, 201–209 homelab-prod, 900–999 scratch. The module refuses 100, 102, 110, 111 and 120–122. MACs are `BC:24:11:F0:` followed by the guest ID's four hex digits. The `scratch` environment is for throwaway guests: destroy them when you're done. A guest that reused a planned address leaves a stale host key, so run `ssh-keygen -R <address>` afterwards.
 
 ### Proxmox API token
 

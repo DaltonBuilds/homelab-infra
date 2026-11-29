@@ -1,0 +1,81 @@
+---
+# HOMELAB-82: stage what this node's OpenTofu guests need. Adds files under /var/lib/vz
+# only; never touches guests, storage configuration or the network.
+- name: Read tofu/guests.yaml
+  ansible.builtin.include_vars:
+    file: "{{ pve_guest_assets_guests_file }}"
+    name: pve_guest_assets_spec
+
+- name: Name the parts of the spec
+  ansible.builtin.set_fact:
+    pve_guest_assets_defaults: "{{ pve_guest_assets_spec.defaults }}"
+    pve_guest_assets_here: "{{ pve_guest_assets_spec.guests | dict2items | selectattr('value.node', 'equalto', inventory_hostname) | list }}"
+
+- name: Check the spec
+  ansible.builtin.assert:
+    that:
+      - pve_guest_assets_spec.guests | dict2items | map(attribute='value.vm_id') | unique | length == pve_guest_assets_spec.guests | length
+      - pve_guest_assets_spec.guests | dict2items | map(attribute='value.mac') | map('lower') | unique | length == pve_guest_assets_spec.guests | length
+      - pve_guest_assets_spec.guests | dict2items | map(attribute='value.address') | unique | length == pve_guest_assets_spec.guests | length
+      - pve_guest_assets_spec.guests | dict2items | map(attribute='value.vm_id') | intersect([100, 102, 110, 111, 120, 121, 122]) | length == 0
+      - pve_guest_assets_spec.guests | dict2items | map(attribute='value.vlan') | map('string') | difference(pve_guest_assets_defaults.gateway_by_vlan.keys() | list) | length == 0
+    fail_msg: tofu/guests.yaml repeats a guest ID, MAC or address, uses a reserved guest ID, or names a VLAN with no gateway.
+    quiet: true
+  run_once: true
+
+- name: Require local storage to hold imports and snippets
+  ansible.builtin.command: /usr/bin/pvesh get /storage/local --output-format json
+  register: pve_guest_assets_local
+  changed_when: false
+  check_mode: false
+  failed_when: >-
+    pve_guest_assets_local.rc != 0
+    or not (['import', 'snippets'] is subset((pve_guest_assets_local.stdout | from_json).content.split(',')))
+  run_once: true
+
+- name: Stage the pinned cloud image
+  ansible.builtin.get_url:
+    url: "{{ pve_guest_assets_defaults.image.url }}"
+    dest: "{{ pve_guest_assets_import_dir }}/{{ pve_guest_assets_defaults.image.file }}"
+    checksum: sha256:{{ pve_guest_assets_defaults.image.sha256 }}
+    owner: root
+    group: root
+    mode: '0644'
+  when: pve_guest_assets_here | length > 0
+
+- name: Create the snippets directory
+  ansible.builtin.file:
+    path: "{{ pve_guest_assets_snippet_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: pve_guest_assets_here | length > 0
+
+- name: Write the shared vendor snippet
+  ansible.builtin.template:
+    src: vendor.yaml.j2
+    dest: "{{ pve_guest_assets_snippet_dir }}/{{ pve_guest_assets_vendor_snippet }}"
+    owner: root
+    group: root
+    mode: '0644'
+  when: pve_guest_assets_here | length > 0
+
+- name: Write each guest's network snippet
+  ansible.builtin.template:
+    src: network.yaml.j2
+    dest: "{{ pve_guest_assets_snippet_dir }}/{{ item.key }}-network.yaml"
+    owner: root
+    group: root
+    mode: '0644'
+  vars:
+    pve_guest_assets_gateway: "{{ pve_guest_assets_defaults.gateway_by_vlan[item.value.vlan | string] }}"
+  loop: "{{ pve_guest_assets_here }}"
+  loop_control:
+    label: "{{ item.key }} ({{ item.value.address }}, {{ item.value.mac }})"
+
+- name: Note what this node holds
+  ansible.builtin.debug:
+    msg: >-
+      {{ (pve_guest_assets_here | map(attribute='key') | join(', ')) or 'no OpenTofu guests' }}
+      {{- ('; image ' ~ pve_guest_assets_defaults.image.file) if pve_guest_assets_here | length > 0 else '' }}

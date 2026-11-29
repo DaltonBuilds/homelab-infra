@@ -1,0 +1,45 @@
+---
+# HOMELAB-82: the guests OpenTofu creates. The one source of truth for both tools:
+# - Ansible (pve-guest-assets.yaml) writes each guest's network snippet on its node,
+#   matched by the MAC below. Run it before `tofu apply`.
+# - OpenTofu (tofu/environments/<environment>) creates the guests whose `environment`
+#   matches, in pool `tofu`, with this MAC on the NIC.
+# Proxmox's own ipconfig can't be used: it renames the NIC to eth0, which fails on
+# Ubuntu 26.04's first boot and leaves the guest on DHCP (HOMELAB-25).
+#
+# Guest IDs: 130-139 storage, 201-209 homelab-prod, 900-999 scratch. Never 100, 102, 110,
+# 111 or 120-122 (Ansible-created; HOMELAB-86). MACs use Proxmox's OUI BC:24:11, then F0
+# and the guest ID's four hex digits, so they're unique and readable.
+
+# Shared by every guest unless a guest overrides it.
+defaults:
+  admin_user: dalton
+  admin_ssh_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICJhM8FK0OMcpiXpTPgry8BkoxlNSx6VrVuQKIyJYyVA homelab-admin"
+  domain: homelab.internal
+  datastore: local-lvm
+  bridge: vmbr0
+  address_prefix: 24
+  # The same pinned image as the OpenBao VMs (group_vars/vault.yaml). Ansible stages it as
+  # local:import/<file>; a new serial is a new file, so existing guests' sources stay put.
+  image:
+    file: ubuntu-26.04-server-cloudimg-amd64-20261016.qcow2
+    url: https://cloud-images.ubuntu.com/releases/resolute/release-20261016/ubuntu-26.04-server-cloudimg-amd64.img
+    sha256: 5645d0318ad21f643ebb1ac4567514620e9893380b07b0201fda163baa5b7eb5
+  # UniFi is the gateway, and the resolver, on each VLAN (02-network-reference).
+  gateway_by_vlan:
+    "40": 192.168.40.1
+    "50": 192.168.50.1
+    "60": 192.168.60.1
+
+guests:
+  # Rehearsal for prod-cp-01 (same node, VLAN and address); destroy before 1.3b.
+  scratch-01:
+    environment: scratch
+    node: pve-04
+    vm_id: 900
+    mac: "BC:24:11:F0:03:84"
+    vlan: 50
+    address: 192.168.50.30
+    cores: 2
+    memory_mb: 2048
+    disk_gb: 20
