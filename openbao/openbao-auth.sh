@@ -184,7 +184,7 @@ apply() {
   report_roles
   logout
   say ""
-  say "next: openbao/openbao-auth.sh credentials $ROLES   (then: check, and pass git push)"
+  say "next: openbao/openbao-auth.sh credentials $ROLES   (then: check)"
 }
 
 # --- credentials -------------------------------------------------------------------------
