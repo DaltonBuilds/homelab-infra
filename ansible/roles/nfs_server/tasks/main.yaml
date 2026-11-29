@@ -1,0 +1,175 @@
+---
+# HOMELAB-90. Creates the pool once, on an empty disk; never destroys, re-creates or
+# imports over existing data.
+- name: Install ZFS and the NFS server
+  ansible.builtin.apt:
+    name:
+      - zfsutils-linux
+      - nfs-kernel-server
+    cache_valid_time: 3600
+
+- name: Cap the ZFS ARC at boot
+  ansible.builtin.copy:
+    content: |
+      # Managed by homelab-infra nfs_server (HOMELAB-90).
+      options zfs zfs_arc_max={{ nfs_server_arc_max_bytes }}
+    dest: /etc/modprobe.d/zfs.conf
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Load the ZFS module
+  community.general.modprobe:
+    name: zfs
+    state: present
+
+# In check mode on a first run, ZFS isn't installed yet, so the steps that need it or the
+# units this role writes are skipped or allowed to fail.
+- name: Read the running ARC cap
+  ansible.builtin.slurp:
+    src: /sys/module/zfs/parameters/zfs_arc_max
+  register: nfs_server_arc_now
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Cap the ZFS ARC now
+  ansible.builtin.shell: echo {{ nfs_server_arc_max_bytes }} > /sys/module/zfs/parameters/zfs_arc_max
+  when:
+    - nfs_server_arc_now is not failed
+    - nfs_server_arc_now.content | b64decode | trim != nfs_server_arc_max_bytes | string
+  changed_when: true
+
+- name: Look for the pool
+  ansible.builtin.command: /usr/sbin/zpool list -H -o name {{ nfs_server_pool }}
+  register: nfs_server_pool_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Create the pool on the empty data disk
+  when: nfs_server_pool_state.rc != 0
+  block:
+    - name: Read signatures on the data disk
+      ansible.builtin.command: /usr/sbin/wipefs --noheadings {{ nfs_server_pool_disk }}
+      register: nfs_server_disk_signatures
+      changed_when: false
+      check_mode: false
+
+    - name: Refuse a disk that holds anything
+      ansible.builtin.assert:
+        that:
+          - nfs_server_disk_signatures.stdout | trim == ''
+        fail_msg: >-
+          {{ nfs_server_pool_disk }} has signatures and no pool {{ nfs_server_pool }} exists.
+          Import the pool or inspect the disk by hand; this role never overwrites it.
+        quiet: true
+
+    # Pool root: not mounted and not shared; datasets below it carry the data.
+    - name: Create the pool
+      ansible.builtin.command: >-
+        /usr/sbin/zpool create -o ashift=12 -o autotrim=on
+        -O compression=lz4 -O atime=off -O xattr=sa -O acltype=posixacl
+        -O mountpoint=/{{ nfs_server_pool }} -O canmount=off
+        {{ nfs_server_pool }} {{ nfs_server_pool_disk }}
+      changed_when: true
+
+- name: Create the datasets
+  ansible.builtin.command: /usr/sbin/zfs create -o canmount=on {{ nfs_server_pool }}/{{ item.name }}
+  args:
+    creates: /{{ nfs_server_pool }}/{{ item.name }}
+  loop: "{{ nfs_server_datasets }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not ansible_check_mode or nfs_server_pool_state.rc == 0
+
+- name: Read dataset quotas
+  ansible.builtin.command: /usr/sbin/zfs get -H -o value quota {{ nfs_server_pool }}/{{ item.name }}
+  register: nfs_server_quota
+  loop: "{{ nfs_server_datasets }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Set dataset quotas
+  ansible.builtin.command: /usr/sbin/zfs set quota={{ item.item.quota }} {{ nfs_server_pool }}/{{ item.item.name }}
+  loop: "{{ nfs_server_quota.results }}"
+  loop_control:
+    label: "{{ item.item.name }} {{ item.item.quota }}"
+  when: item.rc == 0 and item.stdout | trim != item.item.quota
+  changed_when: true
+
+# NFSv4 only: one port (2049), no rpcbind or mountd needed by clients.
+- name: Serve NFSv4 only
+  ansible.builtin.copy:
+    content: |
+      # Managed by homelab-infra nfs_server (HOMELAB-90).
+      [nfsd]
+      vers3=n
+    dest: /etc/nfs.conf.d/90-homelab.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart nfs-server
+
+- name: Export the datasets
+  ansible.builtin.copy:
+    content: |
+      # Managed by homelab-infra nfs_server (HOMELAB-90).
+      {% for d in nfs_server_datasets %}
+      /{{ nfs_server_pool }}/{{ d.name }} {{ d.clients }}({{ nfs_server_export_options }})
+      {% endfor %}
+    dest: /etc/exports.d/homelab.exports
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Re-export
+
+- name: Run the NFS server
+  ansible.builtin.systemd_service:
+    name: nfs-server
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Install the snapshot script
+  ansible.builtin.template:
+    src: homelab-zfs-snapshot.sh.j2
+    dest: /usr/local/sbin/homelab-zfs-snapshot
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the snapshot units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /etc/systemd/system/{{ item }}
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - homelab-zfs-snapshot.service
+    - homelab-zfs-snapshot.timer
+
+- name: Run the snapshot timer
+  ansible.builtin.systemd_service:
+    name: homelab-zfs-snapshot.timer
+    daemon_reload: true
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# So verify finds a snapshot on a freshly built pool.
+- name: Look for auto snapshots
+  ansible.builtin.command: /usr/sbin/zfs list -H -t snapshot -o name -r {{ nfs_server_pool }}
+  register: nfs_server_snapshots
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Take the first snapshot
+  ansible.builtin.systemd_service:
+    name: homelab-zfs-snapshot.service
+    state: started
+  when: nfs_server_snapshots.stdout_lines | select('search', '@auto-') | list | length == 0
+  ignore_errors: "{{ ansible_check_mode }}"

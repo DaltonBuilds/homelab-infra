@@ -1,0 +1,22 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# HOMELAB-90: snapshot pool {{ nfs_server_pool }} recursively, then destroy @auto-*
+# snapshots older than {{ nfs_server_snapshot_retention_days }} days. Manual snapshots are never touched.
+set -eu
+pool={{ nfs_server_pool }}
+retention_days={{ nfs_server_snapshot_retention_days }}
+
+/usr/sbin/zfs snapshot -r "$pool@auto-$(date -u +%Y%m%dT%H%M%SZ)"
+
+cutoff=$(( $(date +%s) - retention_days * 86400 ))
+/usr/sbin/zfs list -Hp -t snapshot -o name,creation -r "$pool" |
+while read -r name created; do
+  case $name in
+    *@auto-*)
+      if [ "$created" -lt "$cutoff" ]; then
+        /usr/sbin/zfs destroy "$name"
+        echo "destroyed $name"
+      fi
+      ;;
+  esac
+done
