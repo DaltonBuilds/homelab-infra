@@ -1,0 +1,22 @@
+---
+# HOMELAB-90: ZFS pool, NFSv4 exports and snapshots on nfs-01, then verify.
+# Run vm-baseline.yaml first (it opens 2049/tcp from VLAN 50 in ufw).
+- name: Build the NFS server
+  hosts: nfs
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Apply the role
+      ansible.builtin.import_role:
+        name: nfs_server
+
+    - name: Apply pending exports and restarts before verifying
+      ansible.builtin.meta: flush_handlers
+
+    # Check mode predicts changes it did not make, so post-change assertions would fail.
+    - name: Verify the server
+      ansible.builtin.include_role:
+        name: nfs_server
+        tasks_from: verify
+      when: not ansible_check_mode

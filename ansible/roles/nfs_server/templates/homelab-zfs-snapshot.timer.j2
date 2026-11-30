@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Snapshot ZFS pool {{ nfs_server_pool }} every 6 hours (HOMELAB-90)
+
+[Timer]
+OnCalendar={{ nfs_server_snapshot_calendar }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

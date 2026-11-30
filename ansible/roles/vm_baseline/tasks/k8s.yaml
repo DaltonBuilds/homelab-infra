@@ -48,3 +48,10 @@
     group: root
     mode: '0644'
   notify: Apply sysctl settings
+
+# The NFS client: nfs-verify.yaml's test mount, and Kubernetes' in-tree nfs volumes.
+# csi-driver-nfs (HOMELAB-91) mounts from its own container and doesn't need it.
+- name: Install the NFS client
+  ansible.builtin.apt:
+    name: nfs-common
+    cache_valid_time: 3600

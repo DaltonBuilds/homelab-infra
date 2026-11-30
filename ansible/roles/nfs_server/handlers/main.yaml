@@ -1,0 +1,11 @@
+---
+- name: Restart nfs-server
+  ansible.builtin.systemd_service:
+    name: nfs-server
+    state: restarted
+  # A first check-mode run: nfs-server isn't installed yet.
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Re-export
+  ansible.builtin.command: /usr/sbin/exportfs -ra
+  changed_when: true

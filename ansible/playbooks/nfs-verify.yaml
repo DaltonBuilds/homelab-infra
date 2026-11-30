@@ -1,0 +1,43 @@
+---
+# HOMELAB-90: read-only checks of nfs-01, plus a mount, write, read and delete from one
+# homelab-prod node, the client side of the export.
+- name: Verify the NFS server
+  hosts: nfs
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Verify the server
+      ansible.builtin.include_role:
+        name: nfs_server
+        tasks_from: verify
+
+- name: Mount the export from homelab-prod
+  hosts: prod-cp-01
+  gather_facts: false
+  become: true
+  vars:
+    nfs_verify_server: "{{ hostvars['nfs-01'].ansible_host }}"
+    nfs_verify_share: /tank/homelab-prod
+    nfs_verify_mount: /run/homelab-nfs-verify
+  tasks:
+    - name: Mount, write, read back and clean up
+      ansible.builtin.shell: |
+        set -eu
+        mkdir -p {{ nfs_verify_mount }}
+        mount -t nfs4 -o vers=4.2,hard,noatime {{ nfs_verify_server }}:{{ nfs_verify_share }} {{ nfs_verify_mount }}
+        trap 'rm -f {{ nfs_verify_mount }}/.verify-$$; umount {{ nfs_verify_mount }}; rmdir {{ nfs_verify_mount }}' EXIT
+        echo "$$ $(hostname)" > {{ nfs_verify_mount }}/.verify-$$
+        test "$(cat {{ nfs_verify_mount }}/.verify-$$)" = "$$ $(hostname)"
+        stat -c '%U:%G' {{ nfs_verify_mount }}/.verify-$$
+        grep " {{ nfs_verify_mount }} " /proc/mounts
+      register: nfs_verify_mount_result
+      changed_when: false
+      check_mode: false
+
+    # no_root_squash: root on the client stays root on the file.
+    - name: Verify the mount
+      ansible.builtin.assert:
+        that:
+          - nfs_verify_mount_result.stdout_lines[0] == 'root:root'
+          - nfs_verify_mount_result.stdout is search('nfs4 .*vers=4\.2')
+        fail_msg: "Mount check differs: {{ nfs_verify_mount_result.stdout_lines }}"

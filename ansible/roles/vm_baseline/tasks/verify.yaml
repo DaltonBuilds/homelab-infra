@@ -26,6 +26,7 @@
         /usr/sbin/sysctl net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables
         net.bridge.bridge-nf-call-ip6tables fs.inotify.max_user_instances fs.inotify.max_user_watches
       cilium_override: /usr/bin/cat /etc/sysctl.d/99-zzz-override_cilium.conf
+      nfs_client: /usr/bin/dpkg-query -W -f=${Status} nfs-common
 
 - name: Index guest state by name
   ansible.builtin.set_fact:
@@ -73,6 +74,7 @@
       - st.sysctl.stdout is search('(?m)^fs\.inotify\.max_user_instances = 8192$')
       - st.sysctl.stdout is search('(?m)^fs\.inotify\.max_user_watches = 524288$')
       - st.cilium_override.stdout is search('(?m)^net\.ipv4\.conf\.lxc\*\.rp_filter = 0$')
+      - st.nfs_client.stdout == 'install ok installed'
     fail_msg: Kernel modules or sysctls for RKE2/Cilium differ on {{ inventory_hostname }}.
   vars:
     st: "{{ vm_baseline_state_by_name }}"

@@ -1,0 +1,101 @@
+---
+# Read-only acceptance checks for HOMELAB-90. nfs-server.yaml runs them after converging;
+# nfs-verify.yaml runs them on demand.
+- name: Read storage state
+  ansible.builtin.command: "{{ item.value }}"
+  loop: "{{ commands | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: nfs_server_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  vars:
+    commands:
+      health: /usr/sbin/zpool list -H -o name,health {{ nfs_server_pool }}
+      ashift: /usr/sbin/zpool get -H -o value ashift {{ nfs_server_pool }}
+      vdev: /usr/sbin/zpool status -P {{ nfs_server_pool }}
+      datasets: >-
+        /usr/sbin/zfs get -H -o name,property,value compression,atime,quota,mounted
+        {{ nfs_server_datasets | map(attribute='name') | map('regex_replace', '^', nfs_server_pool ~ '/') | join(' ') }}
+      exports: /usr/sbin/exportfs -s
+      versions: /usr/bin/cat /proc/fs/nfsd/versions
+      nfs_active: /usr/bin/systemctl is-active nfs-server
+      timer: /bin/sh -c '/usr/bin/systemctl is-enabled homelab-zfs-snapshot.timer; /usr/bin/systemctl is-active homelab-zfs-snapshot.timer'
+      last_run: /usr/bin/systemctl show -p Result homelab-zfs-snapshot.service
+      snapshots: /usr/sbin/zfs list -Hp -t snapshot -o name,creation -s creation -r {{ nfs_server_pool }}
+      now: /usr/bin/date +%s
+      arc_max: /usr/bin/cat /sys/module/zfs/parameters/zfs_arc_max
+
+- name: Index storage state by name
+  ansible.builtin.set_fact:
+    nfs_server_state_by_name: "{{ dict(nfs_server_state.results | map(attribute='item.key') | zip(nfs_server_state.results)) }}"
+
+- name: Note the newest auto snapshot
+  ansible.builtin.set_fact:
+    nfs_server_auto_snapshots: "{{ autos }}"
+    nfs_server_newest_age_h: "{{ (((st.now.stdout | int) - (autos | last).split('\t')[1] | int) / 3600) | round(1) if autos else -1 }}"
+  vars:
+    st: "{{ nfs_server_state_by_name }}"
+    autos: "{{ st.snapshots.stdout_lines | select('search', '@auto-') | list }}"
+
+- name: Verify the pool
+  ansible.builtin.assert:
+    that:
+      - st.health.stdout | trim == nfs_server_pool ~ "\tONLINE"
+      - st.ashift.stdout | trim == '12'
+      - st.vdev.stdout is search(nfs_server_pool_disk | regex_escape)
+      - st.arc_max.stdout | trim == nfs_server_arc_max_bytes | string
+    fail_msg: Pool {{ nfs_server_pool }} isn't ONLINE with ashift 12 on {{ nfs_server_pool_disk }}, or the ARC cap differs.
+  vars:
+    st: "{{ nfs_server_state_by_name }}"
+
+- name: Verify each dataset and its export
+  ansible.builtin.assert:
+    that:
+      - st.datasets.stdout is search('(?m)^' ~ ds ~ '\tcompression\tlz4$')
+      - st.datasets.stdout is search('(?m)^' ~ ds ~ '\tatime\toff$')
+      - st.datasets.stdout is search('(?m)^' ~ ds ~ '\tquota\t' ~ (item.quota | regex_escape) ~ '$')
+      - st.datasets.stdout is search('(?m)^' ~ ds ~ '\tmounted\tyes$')
+      # One export line per dataset, to its one client network.
+      - exports | length == 1
+      - exports[0] is search('^/' ~ ds ~ '\s+' ~ (item.clients | regex_escape) ~ '\(')
+      - exports[0] is search('[(,]rw[,)]') and exports[0] is search('[(,]sync[,)]')
+      - exports[0] is search('[(,]no_root_squash[,)]')
+    fail_msg: Dataset or export for {{ ds }} differs. Review `zfs get all {{ ds }}` and `exportfs -s`.
+    quiet: true
+  vars:
+    st: "{{ nfs_server_state_by_name }}"
+    ds: "{{ nfs_server_pool }}/{{ item.name }}"
+    exports: "{{ st.exports.stdout_lines | select('search', '^/' ~ ds ~ '\\s') | list }}"
+  loop: "{{ nfs_server_datasets }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Verify the NFS server and snapshots
+  ansible.builtin.assert:
+    that:
+      - st.nfs_active.stdout | trim == 'active'
+      - st.versions.stdout is search('-3(\s|$)')
+      - st.versions.stdout is search('\+4\.2')
+      - st.exports.stdout_lines | length == nfs_server_datasets | length
+      - st.timer.stdout_lines == ['enabled', 'active']
+      - st.last_run.stdout | trim == 'Result=success'
+      - nfs_server_newest_age_h | float >= 0
+      - nfs_server_newest_age_h | float < nfs_server_snapshot_max_age_hours
+    fail_msg: >-
+      NFS (v3 must be off, v4.2 on), the export count, or snapshots differ on {{ inventory_hostname }}
+      (newest auto snapshot {{ nfs_server_newest_age_h }} h old; -1 means none).
+  vars:
+    st: "{{ nfs_server_state_by_name }}"
+
+- name: Report storage
+  ansible.builtin.debug:
+    msg:
+      pool: "{{ st.health.stdout | trim }}"
+      nfsd_versions: "{{ st.versions.stdout | trim }}"
+      exports: "{{ st.exports.stdout_lines }}"
+      auto_snapshots: "{{ nfs_server_auto_snapshots | length }}"
+      newest_snapshot_age_h: "{{ nfs_server_newest_age_h }}"
+  vars:
+    st: "{{ nfs_server_state_by_name }}"

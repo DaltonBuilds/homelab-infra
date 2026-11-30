@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Snapshot ZFS pool {{ nfs_server_pool }} and prune old auto snapshots (HOMELAB-90)
+After=zfs-mount.service
+Requires=zfs-mount.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/homelab-zfs-snapshot
