@@ -1,0 +1,4 @@
+---
+# HOMELAB-83/84: guests OpenTofu creates. Pinned like the other groups, so a second Python
+# on the image never changes which interpreter Ansible uses.
+ansible_python_interpreter: /usr/bin/python3
