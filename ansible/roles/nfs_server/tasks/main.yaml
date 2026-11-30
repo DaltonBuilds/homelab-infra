@@ -141,6 +141,21 @@
     state: started
   ignore_errors: "{{ ansible_check_mode }}"
 
+# The handler can be lost: a run that fails after writing the config never restarts. So
+# compare what nfsd serves with the config, and restart whenever v3 is still on.
+- name: Read the NFS versions nfsd serves
+  ansible.builtin.command: /usr/bin/cat /proc/fs/nfsd/versions
+  register: nfs_server_versions
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Restart nfs-server to drop NFSv3
+  ansible.builtin.systemd_service:
+    name: nfs-server
+    state: restarted
+  when: nfs_server_versions.stdout is search('\+3(\s|$)')
+
 - name: Install the snapshot script
   ansible.builtin.template:
     src: homelab-zfs-snapshot.sh.j2
