@@ -1,0 +1,39 @@
+# Managed by homelab-infra rke2 (HOMELAB-93/94). Holds the join token: 0600, never shown.
+token: "{{ rke2_cluster_token }}"
+{% if rke2_type == 'agent' %}
+server: https://{{ rke2_server_address }}:9345
+{% endif %}
+node-name: {{ inventory_hostname }}
+# The Proxmox node the VM runs on (tofu/guests.yaml), so spreading by zone spreads hosts.
+node-label:
+  - topology.kubernetes.io/zone={{ rke2_zone }}
+profile: {{ rke2_profile }}
+{% if rke2_type == 'server' %}
+write-kubeconfig-mode: "0600"
+secrets-encryption: true
+tls-san:
+{% for san in rke2_tls_san %}
+  - {{ san }}
+{% endfor %}
+node-taint:
+{% for t in rke2_server_taints %}
+  - {{ t }}
+{% endfor %}
+
+# Cilium replaces both the default CNI and kube-proxy (rke2-cilium-config.yaml).
+cni: cilium
+disable-kube-proxy: true
+cluster-cidr: {{ rke2_cluster_cidr }}
+# Gateway API through Cilium arrives in 2.6; no ingress controller until then.
+ingress-controller: none
+
+audit-policy-file: /etc/rancher/rke2/audit-policy.yaml
+kube-apiserver-arg:
+  - audit-log-path={{ rke2_audit_log }}
+  - audit-log-maxage=30
+  - audit-log-maxbackup=10
+  - audit-log-maxsize=100
+
+etcd-snapshot-schedule-cron: "{{ rke2_etcd_snapshot_cron }}"
+etcd-snapshot-retention: {{ rke2_etcd_snapshot_retention }}
+{% endif %}

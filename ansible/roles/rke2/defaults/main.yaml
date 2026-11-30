@@ -1,0 +1,81 @@
+---
+# HOMELAB-93/94 (Phase 1.8): RKE2 + Cilium on homelab-prod. One server (prod-cp-01), three
+# agents. Single control plane accepted for the fast path (risk recorded on HOMELAB-92).
+
+# Pinned release. v1.36 is RKE2's stable channel; r2 carries the etcd 3.6.14 fix. Bundles
+# Cilium 1.20.4 (rke2-cilium 1.20.400). Changing this on a running node is an upgrade:
+# the role refuses unless -e rke2_allow_upgrade=true (one node at a time, server first).
+rke2_version: v1.36.6+rke2r2
+rke2_allow_upgrade: false
+# The installer from the same tag, pinned by checksum. It downloads the release tarball
+# from GitHub and checks it against the release's sha256sum file. Direct download is the
+# Tier 1 compromise; Harbor proxies the artifacts later (deferred).
+rke2_install_script_url: "https://raw.githubusercontent.com/rancher/rke2/{{ rke2_version | urlencode }}/install.sh"
+rke2_install_script_sha256: 42983c86d1da64a92061d83afb57630cedd69241989f1b0673f3db6c3d92ee6b
+
+# The one server; every other homelab_prod host is an agent. Agents join it, and the API
+# is reached at its address. By IP: prod-cp-01.homelab.internal has no record in UniFi DNS.
+rke2_server_host: prod-cp-01
+rke2_type: "{{ 'server' if inventory_hostname == rke2_server_host else 'agent' }}"
+rke2_server_address: "{{ hostvars[rke2_server_host].ansible_host }}"
+# topology.kubernetes.io/zone: the Proxmox node from tofu/guests.yaml (pve-04/05/06/01).
+rke2_zone: "{{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../tofu/guests.yaml') | from_yaml).guests[inventory_hostname].node }}"
+
+# Join token, from OpenBao KV (Phase 1.2). Seed it once with openbao/kv-seed-random.sh.
+rke2_token_kv_mount: secret
+rke2_token_kv_path: ansible/rke2/homelab-prod
+rke2_token_kv_field: token
+
+# CIS profile (decision on HOMELAB-92: on from the start). Pod Security "restricted" in
+# every namespace but kube-system; default NetworkPolicies in kube-system, kube-public
+# and default. Namespaces that need more get a pod-security label through GitOps.
+rke2_profile: cis
+
+# Extra names on the API certificate. The name is reserved for a later DNS record or VIP.
+rke2_tls_san:
+  - "{{ rke2_server_address }}"
+  - prod-cp-01
+  - prod-cp-01.homelab.internal
+  - homelab-prod-api.homelab.internal
+
+# Workloads stay off the control plane; Cilium, CoreDNS and metrics-server tolerate this.
+rke2_server_taints:
+  - CriticalAddonsOnly=true:NoExecute
+
+# etcd snapshots: RKE2's defaults, set explicitly so they're on record. Twice a day,
+# five kept, under /var/lib/rancher/rke2/server/db/snapshots. 1.11 copies them off.
+rke2_etcd_snapshot_cron: "0 */12 * * *"
+rke2_etcd_snapshot_retention: 5
+
+rke2_audit_log: /var/log/rke2/audit.log
+
+# Cilium. Pod CIDR is RKE2's default; all four nodes share VLAN 50's L2, so native
+# routing with direct node routes needs no tunnel.
+rke2_cluster_cidr: 10.42.0.0/16
+rke2_cilium_wireguard: true
+
+# verify.yaml (run on the server).
+rke2_kubectl: /var/lib/rancher/rke2/bin/kubectl
+rke2_expected_nodes: "{{ groups['homelab_prod'] }}"
+# The DNS check's pod, which must pass Pod Security "restricted" in default.
+rke2_verify_image: docker.io/library/busybox:1.37.0
+rke2_verify_dns_pod:
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: rke2-verify-dns
+  spec:
+    restartPolicy: Never
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      seccompProfile:
+        type: RuntimeDefault
+    containers:
+      - name: nslookup
+        image: "{{ rke2_verify_image }}"
+        args: [nslookup, kubernetes.default.svc.cluster.local]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]

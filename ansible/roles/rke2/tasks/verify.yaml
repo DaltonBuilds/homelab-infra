@@ -1,0 +1,140 @@
+---
+# Read-only acceptance checks for HOMELAB-93/94, run on the server. rke2.yaml runs them
+# after converging; rke2-verify.yaml runs them on demand. The DNS check starts and removes
+# one short-lived pod in default; nothing else changes.
+- name: Read cluster state
+  ansible.builtin.command:
+    argv: "{{ [rke2_kubectl] + item.value }}"
+  loop: "{{ commands | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: rke2_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  vars:
+    commands:
+      nodes: [get, nodes, -o, json]
+      cilium: [-n, kube-system, exec, ds/cilium, -c, cilium-agent, --, cilium-dbg, status]
+      deploys: [-n, kube-system, get, deploy, -o, json]
+      kube_proxy: [-n, kube-system, get, pods, -l, component=kube-proxy, -o, name]
+      bgp_crds: [get, crd, ciliumbgpclusterconfigs.cilium.io, ciliumbgppeerconfigs.cilium.io, ciliumbgpadvertisements.cilium.io, -o, name]
+      # Pod Security "restricted" in default (the CIS profile): a privileged pod is refused.
+      psa: [-n, default, run, rke2-verify-psa, --image=busybox, --dry-run=server, '--overrides={"spec":{"containers":[{"name":"rke2-verify-psa","image":"busybox","securityContext":{"privileged":true}}]}}']
+  environment:
+    KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+
+# One pod in default, which CIS holds to Pod Security "restricted" and the default-network
+# policies: it must still resolve a Service name through CoreDNS in kube-system.
+- name: Resolve a Service name from a pod
+  ansible.builtin.shell: |
+    set -eu
+    k() { {{ rke2_kubectl }} -n default "$@"; }
+    k delete pod rke2-verify-dns --ignore-not-found --wait >/dev/null
+    trap 'k delete pod rke2-verify-dns --ignore-not-found --wait=false >/dev/null' EXIT
+    k apply -f - >/dev/null <<'POD'
+    {{ rke2_verify_dns_pod | to_json }}
+    POD
+    k wait pod/rke2-verify-dns --for=jsonpath='{.status.phase}'=Succeeded --timeout=120s >/dev/null
+    k logs rke2-verify-dns
+  register: rke2_dns
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  environment:
+    KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+
+- name: Read the server's own state
+  ansible.builtin.command: "{{ item.value }}"
+  loop: "{{ commands | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: rke2_host_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  vars:
+    commands:
+      secrets_encrypt: /usr/local/bin/rke2 secrets-encrypt status
+      audit: /usr/bin/stat -c %s {{ rke2_audit_log }}
+      version: /usr/local/bin/rke2 --version
+
+- name: Index cluster state by name
+  ansible.builtin.set_fact:
+    rke2_st: "{{ dict(rke2_state.results | map(attribute='item.key') | zip(rke2_state.results)) }}"
+    rke2_host_st: "{{ dict(rke2_host_state.results | map(attribute='item.key') | zip(rke2_host_state.results)) }}"
+
+- name: Summarise the nodes and deployments
+  ansible.builtin.set_fact:
+    # {node name: status of its Ready condition}
+    rke2_nodes_ready: >-
+      {% set out = {} %}{% for n in nodes %}{% set _ = out.update({n.metadata.name:
+      (n.status.conditions | selectattr('type', 'eq', 'Ready') | map(attribute='status') | first)}) %}{% endfor %}{{ out }}
+    rke2_nodes_version: "{{ nodes | map(attribute='status.nodeInfo.kubeletVersion') | unique | list }}"
+    # Deployments with fewer available replicas than they ask for.
+    rke2_deploys_unavailable: >-
+      {% set out = [] %}{% for d in deploys %}{% if d.status.availableReplicas | default(0) < d.spec.replicas %}{%
+      set _ = out.append(d.metadata.name) %}{% endif %}{% endfor %}{{ out }}
+    rke2_deploy_names: "{{ deploys | map(attribute='metadata.name') | list }}"
+  vars:
+    nodes: "{{ (rke2_st.nodes.stdout | from_json)['items'] }}"
+    deploys: "{{ (rke2_st.deploys.stdout | from_json)['items'] }}"
+
+- name: Verify the nodes
+  ansible.builtin.assert:
+    that:
+      - rke2_expected_nodes | reject('in', rke2_nodes_ready) | list == []
+      - rke2_nodes_ready | dict2items | rejectattr('value', 'eq', 'True') | list == []
+      - rke2_nodes_version | length == 1
+    fail_msg: >-
+      Nodes differ: expected {{ rke2_expected_nodes }} all Ready on one version; have
+      {{ rke2_nodes_ready }} on {{ rke2_nodes_version }}.
+
+- name: Verify Cilium
+  ansible.builtin.assert:
+    that:
+      - st.cilium.rc == 0
+      - st.cilium.stdout is search('(?m)^Cilium:\s+Ok')
+      - st.cilium.stdout is search('(?m)^KubeProxyReplacement:\s+True')
+      - st.cilium.stdout is search('(?m)^Cluster health:\s+(\d+)/\1 reachable')
+      - st.cilium.stdout is search('(?m)^Cluster health:\s+' ~ rke2_nodes_ready | length ~ '/')
+      - not rke2_cilium_wireguard or st.cilium.stdout is search('(?m)^Encryption:\s+Wireguard')
+      - st.kube_proxy.stdout | trim == ''
+      - st.bgp_crds.rc == 0
+      - "'cilium-operator' in rke2_deploy_names and 'hubble-relay' in rke2_deploy_names and 'hubble-ui' in rke2_deploy_names"
+      - rke2_deploys_unavailable == []
+    fail_msg: >-
+      Cilium differs: see `cilium-dbg status` on a node. Unavailable deployments:
+      {{ rke2_deploys_unavailable }}; kube-proxy pods: {{ st.kube_proxy.stdout_lines }};
+      BGP CRDs rc {{ st.bgp_crds.rc }}.
+  vars:
+    st: "{{ rke2_st }}"
+
+- name: Verify DNS, Pod Security, secrets encryption and the audit log
+  ansible.builtin.assert:
+    that:
+      - rke2_dns.rc == 0
+      # The kubernetes Service is 10.43.0.1; the resolver itself is 10.43.0.10.
+      - rke2_dns.stdout is search('(?m)^Address:\s*10\.43\.0\.1$')
+      - st.psa.rc != 0
+      - st.psa.stderr is search('violates PodSecurity "restricted')
+      - hst.secrets_encrypt.stdout is search('Encryption Status:\s+Enabled')
+      - hst.audit.rc == 0 and hst.audit.stdout | int > 0
+      - hst.version.stdout is search('rke2 version ' ~ (rke2_version | regex_escape) ~ ' ')
+    fail_msg: >-
+      DNS (rc {{ rke2_dns.rc }}: {{ rke2_dns.stderr | default('') }}), Pod Security (rc {{ st.psa.rc }}), secrets
+      encryption, the audit log or the RKE2 version differs on {{ inventory_hostname }}.
+  vars:
+    st: "{{ rke2_st }}"
+    hst: "{{ rke2_host_st }}"
+
+- name: Report the cluster
+  ansible.builtin.debug:
+    msg:
+      nodes: "{{ rke2_nodes_ready }}"
+      kubernetes: "{{ rke2_nodes_version | first }}"
+      rke2: "{{ rke2_version }}"
+      cilium: "{{ rke2_st.cilium.stdout | regex_search('(?m)^Cilium:.*$') }}"
+      cluster_health: "{{ rke2_st.cilium.stdout | regex_search('(?m)^Cluster health:.*$') }}"
+      encryption: "{{ rke2_st.cilium.stdout | regex_search('(?m)^Encryption:.*$') }}"
+      etcd_snapshots: "{{ rke2_etcd_snapshot_cron }}, keep {{ rke2_etcd_snapshot_retention }}"
