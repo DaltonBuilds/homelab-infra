@@ -112,6 +112,15 @@
     mode: '0644'
   notify: Restart nfs-server
 
+# exportfs reads /etc/exports.d/*.exports, but the package doesn't create the directory.
+- name: Create the exports directory
+  ansible.builtin.file:
+    path: /etc/exports.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
 - name: Export the datasets
   ansible.builtin.copy:
     content: |
