@@ -96,8 +96,8 @@
       - st.cilium.rc == 0
       - st.cilium.stdout is search('(?m)^Cilium:\s+Ok')
       - st.cilium.stdout is search('(?m)^KubeProxyReplacement:\s+True')
-      - st.cilium.stdout is search('(?m)^Cluster health:\s+(\d+)/\1 reachable')
-      - st.cilium.stdout is search('(?m)^Cluster health:\s+' ~ rke2_nodes_ready | length ~ '/')
+      # Every node reaches every other: N/N, where N is the number of nodes.
+      - st.cilium.stdout is search('(?m)^Cluster health:\s+' ~ n ~ '/' ~ n ~ ' reachable')
       - not rke2_cilium_wireguard or st.cilium.stdout is search('(?m)^Encryption:\s+Wireguard')
       - st.kube_proxy.stdout | trim == ''
       - st.bgp_crds.rc == 0
@@ -109,6 +109,7 @@
       BGP CRDs rc {{ st.bgp_crds.rc }}.
   vars:
     st: "{{ rke2_st }}"
+    n: "{{ rke2_nodes_ready | length }}"
 
 - name: Verify DNS, Pod Security, secrets encryption and the audit log
   ansible.builtin.assert:

@@ -42,5 +42,10 @@ spec:
         enabled: true
         rollOutPods: true
 
+    # The operator registers Cilium's CRDs; agents wait for it. Like the agent, it tolerates
+    # every taint, so it runs on the control plane (CriticalAddonsOnly) before any worker
+    # exists. The chart's default list lacks CriticalAddonsOnly.
     operator:
       replicas: 2
+      tolerations:
+        - operator: Exists

@@ -166,6 +166,7 @@
     name: rke2-{{ rke2_type }}
     state: restarted
   when:
+    - rke2_installed_version != ''
     - rke2_service is not changed
     - rke2_config is changed or rke2_audit_policy is changed or rke2_install is changed
 
@@ -177,6 +178,22 @@
   delegate_to: "{{ rke2_server_host }}"
   register: rke2_ready
   until: rke2_ready.stdout == 'True'
+  retries: 60
+  delay: 10
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+# Node Ready only means a CNI config exists. Wait for this node's Cilium agent as well.
+- name: Wait for the node's Cilium agent to be ready
+  ansible.builtin.command: >-
+    /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml
+    -n kube-system get pods -l k8s-app=cilium
+    --field-selector spec.nodeName={{ inventory_hostname }}
+    '-o=jsonpath={.items[*].status.containerStatuses[?(@.name=="cilium-agent")].ready}'
+  delegate_to: "{{ rke2_server_host }}"
+  register: rke2_cilium_ready
+  until: rke2_cilium_ready.stdout == 'true'
   retries: 60
   delay: 10
   changed_when: false
