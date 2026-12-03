@@ -1,0 +1,201 @@
+---
+# HOMELAB-93/94. Installs the pinned RKE2 release as a server or agent, writes its config
+# before the first start, and waits for the node to be Ready. Never uninstalls, and never
+# changes the installed version unless rke2_allow_upgrade is set.
+
+- name: Require the login helper's token
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.env', 'ANSIBLE_HASHI_VAULT_TOKEN') | length > 0
+    fail_msg: Run through openbao/with-approle.sh ansible -- ... (on VLAN 10).
+    quiet: true
+  run_once: true
+  delegate_to: localhost
+  when: rke2_cluster_token is not defined
+
+# A run_once set_fact applies to every host in the batch, so one lookup serves them all.
+- name: Read the join token from OpenBao
+  ansible.builtin.set_fact:
+    rke2_cluster_token: >-
+      {{ lookup('community.hashi_vault.vault_kv2_get', rke2_token_kv_path,
+                engine_mount_point=rke2_token_kv_mount).secret[rke2_token_kv_field] }}
+  run_once: true
+  no_log: true
+  when: rke2_cluster_token is not defined
+
+- name: Check the join token without printing it
+  ansible.builtin.assert:
+    that:
+      - rke2_cluster_token | length >= 32
+    fail_msg: >-
+      {{ rke2_token_kv_mount }}/{{ rke2_token_kv_path }} field {{ rke2_token_kv_field }} is
+      shorter than 32 characters; seed it with openbao/kv-seed-random.sh.
+    quiet: true
+  no_log: true
+
+# kubelet runs with protect-kernel-defaults under the CIS profile and won't start unless
+# these hold. The same values as RKE2's own rke2-cis-sysctl.conf.
+- name: Set the CIS kernel parameters
+  ansible.builtin.copy:
+    content: |
+      # Managed by homelab-infra rke2 (HOMELAB-93).
+      vm.panic_on_oom = 0
+      vm.overcommit_memory = 1
+      kernel.panic = 10
+      kernel.panic_on_oops = 1
+    dest: /etc/sysctl.d/60-rke2-cis.conf
+    owner: root
+    group: root
+    mode: '0644'
+  register: rke2_cis_sysctl
+  when: rke2_profile == 'cis'
+
+- name: Apply the CIS kernel parameters now
+  ansible.builtin.command: /usr/sbin/sysctl -p /etc/sysctl.d/60-rke2-cis.conf
+  when: rke2_cis_sysctl is changed
+  changed_when: true
+
+# The CIS profile runs etcd as this user, so the server needs it before the first start.
+- name: Create the etcd user
+  ansible.builtin.user:
+    name: etcd
+    comment: etcd user
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+  when: rke2_type == 'server' and rke2_profile == 'cis'
+
+- name: Create the RKE2 config directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  loop: "{{ ['/etc/rancher/rke2'] + (['/var/lib/rancher/rke2/server/manifests', rke2_audit_log | dirname] if rke2_type == 'server' else []) }}"
+
+- name: Write the RKE2 config
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: /etc/rancher/rke2/config.yaml
+    owner: root
+    group: root
+    mode: '0600'
+  register: rke2_config
+  # The file holds the token; --diff would print it.
+  diff: false
+
+- name: Write the audit policy
+  ansible.builtin.template:
+    src: audit-policy.yaml.j2
+    dest: /etc/rancher/rke2/audit-policy.yaml
+    owner: root
+    group: root
+    mode: '0600'
+  register: rke2_audit_policy
+  when: rke2_type == 'server'
+
+# helm-controller watches this directory: a change here re-applies the chart without a
+# restart.
+- name: Pre-stage the Cilium values
+  ansible.builtin.template:
+    src: rke2-cilium-config.yaml.j2
+    dest: /var/lib/rancher/rke2/server/manifests/rke2-cilium-config.yaml
+    owner: root
+    group: root
+    mode: '0600'
+  when: rke2_type == 'server'
+
+- name: Read the installed RKE2 version
+  ansible.builtin.command: /usr/local/bin/rke2 --version
+  register: rke2_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Note the installed version
+  ansible.builtin.set_fact:
+    rke2_installed_version: "{{ rke2_installed.stdout | regex_search('rke2 version (\\S+)', '\\1') | default([''], true) | first }}"
+
+- name: Refuse an unplanned upgrade
+  ansible.builtin.assert:
+    that:
+      - rke2_installed_version in ['', rke2_version] or rke2_allow_upgrade | bool
+    fail_msg: >-
+      {{ inventory_hostname }} runs RKE2 {{ rke2_installed_version }}, not {{ rke2_version }}.
+      Upgrading is maintenance: rerun one node at a time (server first) with
+      -e rke2_allow_upgrade=true, after an etcd snapshot.
+    quiet: true
+
+- name: Install RKE2
+  when: rke2_installed_version != rke2_version
+  block:
+    - name: Download the pinned installer
+      ansible.builtin.get_url:
+        url: "{{ rke2_install_script_url }}"
+        checksum: sha256:{{ rke2_install_script_sha256 }}
+        dest: /usr/local/sbin/rke2-install.sh
+        owner: root
+        group: root
+        mode: '0700'
+
+    # Places binaries and units under /usr/local; it never starts the service.
+    - name: Run the installer
+      ansible.builtin.command: /usr/local/sbin/rke2-install.sh
+      environment:
+        INSTALL_RKE2_VERSION: "{{ rke2_version }}"
+        INSTALL_RKE2_TYPE: "{{ rke2_type }}"
+        INSTALL_RKE2_METHOD: tar
+      register: rke2_install
+      changed_when: true
+
+# Blocks until the node is up; the first server start takes a few minutes.
+- name: Run RKE2
+  ansible.builtin.systemd_service:
+    name: rke2-{{ rke2_type }}
+    enabled: true
+    state: started
+    daemon_reload: "{{ rke2_install is changed }}"
+  register: rke2_service
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# A running node picks up new config, audit policy or binaries only on restart. One that
+# was just started already has them.
+- name: Restart RKE2 for the new config
+  ansible.builtin.systemd_service:
+    name: rke2-{{ rke2_type }}
+    state: restarted
+  when:
+    - rke2_installed_version != ''
+    - rke2_service is not changed
+    - rke2_config is changed or rke2_audit_policy is changed or rke2_install is changed
+
+- name: Wait for the node to be Ready
+  ansible.builtin.command: >-
+    /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml
+    get node {{ inventory_hostname }}
+    '-o=jsonpath={.status.conditions[?(@.type=="Ready")].status}'
+  delegate_to: "{{ rke2_server_host }}"
+  register: rke2_ready
+  until: rke2_ready.stdout == 'True'
+  retries: 60
+  delay: 10
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+# Node Ready only means a CNI config exists. Wait for this node's Cilium agent as well.
+- name: Wait for the node's Cilium agent to be ready
+  ansible.builtin.command: >-
+    /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml
+    -n kube-system get pods -l k8s-app=cilium
+    --field-selector spec.nodeName={{ inventory_hostname }}
+    '-o=jsonpath={.items[*].status.containerStatuses[?(@.name=="cilium-agent")].ready}'
+  delegate_to: "{{ rke2_server_host }}"
+  register: rke2_cilium_ready
+  until: rke2_cilium_ready.stdout == 'true'
+  retries: 60
+  delay: 10
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode

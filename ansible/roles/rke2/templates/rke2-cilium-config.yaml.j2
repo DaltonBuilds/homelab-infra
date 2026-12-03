@@ -1,0 +1,51 @@
+---
+# Managed by homelab-infra rke2 (HOMELAB-93). Written before rke2-server first starts, so
+# RKE2's helm-controller installs Cilium with these values from the start.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: rke2-cilium
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    # No kube-proxy: Cilium reaches the API server directly.
+    kubeProxyReplacement: true
+    k8sServiceHost: {{ rke2_server_address }}
+    k8sServicePort: 6443
+
+    # All nodes share VLAN 50's L2: route pod traffic natively, no tunnel.
+    routingMode: native
+    autoDirectNodeRoutes: true
+    ipv4NativeRoutingCIDR: {{ rke2_cluster_cidr }}
+    ipam:
+      mode: kubernetes
+    bpf:
+      masquerade: true
+
+    # Enabled with no peers; peering and LB pools come with 2.1 (HOMELAB-103).
+    bgpControlPlane:
+      enabled: true
+
+{% if rke2_cilium_wireguard %}
+    # Pod-to-pod traffic between nodes over WireGuard (decision on HOMELAB-92).
+    # nodeEncryption (host traffic too) stays off: beta, and it can cut a node off.
+    encryption:
+      enabled: true
+      type: wireguard
+{% endif %}
+
+    hubble:
+      enabled: true
+      relay:
+        enabled: true
+      ui:
+        enabled: true
+        rollOutPods: true
+
+    # The operator registers Cilium's CRDs; agents wait for it. Like the agent, it tolerates
+    # every taint, so it runs on the control plane (CriticalAddonsOnly) before any worker
+    # exists. The chart's default list lacks CriticalAddonsOnly.
+    operator:
+      replicas: 2
+      tolerations:
+        - operator: Exists

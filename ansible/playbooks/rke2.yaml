@@ -1,0 +1,37 @@
+---
+# HOMELAB-93/94: RKE2 + Cilium on homelab-prod. The server first, then the agents one at a
+# time, then the cluster checks. Reads the join token from OpenBao, so run it on VLAN 10:
+#   openbao/with-approle.sh ansible -- mise exec -- ansible-playbook ansible/playbooks/rke2.yaml
+# Run vm-baseline.yaml first (swap off, kernel modules, sysctls, ufw off).
+- name: RKE2 server
+  hosts: prod-cp-01
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Apply the role
+      ansible.builtin.import_role:
+        name: rke2
+
+- name: RKE2 agents, one at a time
+  hosts: homelab_prod:!prod-cp-01
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Apply the role
+      ansible.builtin.import_role:
+        name: rke2
+
+# Check mode predicts changes it did not make, so post-change assertions would fail.
+- name: Verify the cluster
+  hosts: prod-cp-01
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Verify
+      ansible.builtin.include_role:
+        name: rke2
+        tasks_from: verify
+      when: not ansible_check_mode

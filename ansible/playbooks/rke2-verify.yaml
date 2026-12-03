@@ -1,0 +1,12 @@
+---
+# HOMELAB-93/94: read-only checks of homelab-prod, run on the server. Needs no OpenBao
+# token. Starts and removes one short-lived pod in default to test DNS.
+- name: Verify the cluster
+  hosts: prod-cp-01
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Verify
+      ansible.builtin.include_role:
+        name: rke2
+        tasks_from: verify

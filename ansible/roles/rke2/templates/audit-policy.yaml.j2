@@ -1,0 +1,20 @@
+---
+# Managed by homelab-infra rke2 (HOMELAB-93). Metadata for everything; full bodies only
+# for RBAC changes. Secrets and ConfigMaps stay at Metadata on purpose: a body would
+# write their values into the log.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages:
+  - RequestReceived
+rules:
+  - level: None
+    nonResourceURLs:
+      - /healthz*
+      - /livez*
+      - /readyz*
+      - /version
+  - level: RequestResponse
+    resources:
+      - group: rbac.authorization.k8s.io
+        resources: ["*"]
+  - level: Metadata

@@ -26,7 +26,8 @@ homelab-infra/
 │       ├── ts_router/               # Tailscale subnet router container on pve-03
 │       ├── vyos_router/             # VyOS VRRP next hop and BGP on bgp-01/bgp-02
 │       ├── vault_vm/                # OpenBao VMs vault-01/02/03: create, check, bootstrap
-│       └── vault_baseline/          # OpenBao VM hardening, firewall, pinned package, openbao.hcl and TLS
+│       ├── vault_baseline/          # OpenBao VM hardening, firewall, pinned package, openbao.hcl and TLS
+│       └── rke2/                    # homelab-prod: pinned RKE2 server/agents, CIS profile, Cilium values
 ├── gcp/vault-kms.sh                 # GCP KMS key + service account for OpenBao auto-unseal
 ├── pki/root-ca.sh                   # offline root CA ceremony: create, sign the intermediate, safe copy
 ├── pki/homelab-root-ca.crt          # the root certificate (public)
@@ -35,6 +36,7 @@ homelab-infra/
 ├── openbao/openbao-auth.sh         # KV v2, AppRole policies and roles for OpenTofu and Ansible, credentials into pass
 ├── openbao/lib.sh                   # shared helpers: SSH to the active node, root login, AppRole login
 ├── openbao/with-approle.sh          # runs one command with a short-lived AppRole token (Ansible, scripts)
+├── openbao/kv-seed-random.sh        # writes a generated secret into KV once, unseen (RKE2 join token)
 ├── openbao/policies/                # the AppRole policies, applied by openbao-auth.sh
 ├── tofu/tofu.sh                     # runs OpenTofu with the state passphrase and an AppRole token from pass
 ├── tofu/proxmox-token.sh            # tofu@pve, pool-scoped roles and ACLs, its API token into OpenBao KV
@@ -653,6 +655,24 @@ security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keych
 ```
 
 The node certificates carry their IPs as SANs and are valid two years, within macOS's 825-day limit. Don't set `insecure = true`.
+
+## homelab-prod (RKE2)
+
+`playbooks/rke2.yaml` (role `rke2`, Phase 1.8, [HOMELAB-92](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-92)) installs RKE2 on the four homelab-prod VMs: the server on prod-cp-01, then the agents one at a time, then the checks in `rke2-verify.yaml`. Run `vm-baseline.yaml` first. Seed the join token once, then run the play on VLAN 10:
+
+```sh
+openbao/kv-seed-random.sh ansible/rke2/homelab-prod token    # plain terminal: root token; never overwrites
+openbao/with-approle.sh ansible -- mise exec -- ansible-playbook ansible/playbooks/rke2.yaml
+mise exec -- ansible-playbook ansible/playbooks/rke2-verify.yaml   # read-only; no OpenBao
+```
+
+- **Version.** `rke2_version` pins the release (v1.36.6+rke2r2, the stable channel; Cilium 1.20.4). The installer comes from the same tag, pinned by checksum, and checks the release tarball itself. A node on another version stops the play: upgrading is maintenance, one node at a time, server first, with `-e rke2_allow_upgrade=true` after an etcd snapshot. Ubuntu 26.04 isn't on RKE2's support matrix yet.
+- **Token.** Read from KV `secret/ansible/rke2/homelab-prod` (`token`) with `no_log`, and written only to `/etc/rancher/rke2/config.yaml` (0600, never diffed). It also encrypts the cluster's bootstrap data, so restoring an etcd snapshot needs it: never rotate it in place.
+- **CIS profile, on.** Pod Security `restricted` everywhere except `kube-system`, and RKE2's default NetworkPolicies in `kube-system`, `kube-public` and `default`. A namespace that needs more gets a `pod-security.kubernetes.io/enforce` label through GitOps. The role adds the kernel parameters kubelet requires and, on the server, the `etcd` user. Secrets are encrypted in etcd. The audit log is `/var/log/rke2/audit.log`, Metadata level; only RBAC changes log full bodies, never Secrets or ConfigMaps.
+- **Cilium.** Installed by RKE2 (`cni: cilium`) with values from `rke2-cilium-config.yaml`, written before the first start. kube-proxy replacement (the API at `192.168.50.30:6443` directly), native routing on VLAN 50, WireGuard between pods on different nodes, Hubble with relay and UI. BGP control plane enabled with no peers until 2.1. No ingress controller; Gateway API comes in 2.6.
+- **Control plane.** One server, tainted `CriticalAddonsOnly`; workloads run on the three workers. Losing prod-cp-01 stops the API until it's rebuilt from an etcd snapshot. HA control plane isn't in the design. Each node carries `topology.kubernetes.io/zone=<pve host>`, so spreading by zone spreads across hypervisors.
+- **etcd snapshots.** RKE2's default, set explicitly: `0 */12 * * *`, five kept, in `/var/lib/rancher/rke2/server/db/snapshots`. Copying them off the node is 1.11.
+- **The API by name.** `prod-cp-01.homelab.internal` has no DNS record yet; agents and Cilium use the IP. The names in `rke2_tls_san` are already on the certificate.
 
 ## Design references
 
