@@ -81,6 +81,19 @@
     label: "{{ item.name }}"
   when: not ansible_check_mode or nfs_server_pool_state.rc == 0
 
+# Only for datasets that set owner/mode. In check mode on a first run, the dataset isn't there.
+- name: Set the owner of each dataset's root directory
+  ansible.builtin.file:
+    path: /{{ nfs_server_pool }}/{{ item.name }}
+    state: directory
+    owner: "{{ item.owner | string }}"
+    group: "{{ item.owner | string }}"
+    mode: "{{ item.mode }}"
+  loop: "{{ nfs_server_datasets | selectattr('owner', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.name }} {{ item.owner }} {{ item.mode }}"
+  when: not ansible_check_mode or nfs_server_pool_state.rc == 0
+
 - name: Read dataset quotas
   ansible.builtin.command: /usr/sbin/zfs get -H -o value quota {{ nfs_server_pool }}/{{ item.name }}
   register: nfs_server_quota
@@ -126,7 +139,7 @@
     content: |
       # Managed by homelab-infra nfs_server (HOMELAB-90).
       {% for d in nfs_server_datasets %}
-      /{{ nfs_server_pool }}/{{ d.name }} {{ d.clients }}({{ nfs_server_export_options }})
+      /{{ nfs_server_pool }}/{{ d.name }} {{ d.clients | map('regex_replace', '$', '(' ~ d.options ~ ')') | join(' ') }}
       {% endfor %}
     dest: /etc/exports.d/homelab.exports
     owner: root

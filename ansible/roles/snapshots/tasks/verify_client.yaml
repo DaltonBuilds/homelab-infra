@@ -1,0 +1,57 @@
+---
+# Read-only. A job's timer runs and its last run succeeded. Expects snapshots_verify_unit.
+# A service that hasn't run since boot also reports Result=success; verify_nfs.yaml's age
+# check is what proves a recent snapshot exists.
+- name: Read the {{ snapshots_verify_unit }} state
+  ansible.builtin.command: "{{ item.value }}"
+  loop: "{{ commands | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: snapshots_client_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  vars:
+    commands:
+      timer: /bin/sh -c '/usr/bin/systemctl is-enabled {{ snapshots_verify_unit }}.timer; /usr/bin/systemctl is-active {{ snapshots_verify_unit }}.timer'
+      service: >-
+        /usr/bin/systemctl show -p Result -p ExecMainStatus -p ActiveState
+        -p ExecMainExitTimestamp {{ snapshots_verify_unit }}.service
+      next: /usr/bin/systemctl show -p NextElapseUSecRealtime -p LastTriggerUSec {{ snapshots_verify_unit }}.timer
+      credentials: /usr/bin/stat -c '%U:%G %a' {{ snapshots_openbao_credentials }}
+      listeners: /usr/bin/ss -Htln
+
+- name: Index the {{ snapshots_verify_unit }} state
+  ansible.builtin.set_fact:
+    snapshots_client_st: "{{ dict(snapshots_client_state.results | map(attribute='item.key') | zip(snapshots_client_state.results)) }}"
+
+- name: Verify {{ snapshots_verify_unit }}
+  ansible.builtin.assert:
+    that:
+      - st.timer.stdout_lines == ['enabled', 'active']
+      - st.service.stdout is search('(?m)^Result=success$')
+      - st.service.stdout is search('(?m)^ExecMainStatus=0$')
+      # Not waiting to retry after a failure.
+      - st.service.stdout is search('(?m)^ActiveState=(inactive|activating)$')
+    fail_msg: >-
+      {{ snapshots_verify_unit }} on {{ inventory_hostname }}: timer {{ st.timer.stdout_lines }},
+      service {{ st.service.stdout_lines }}. See journalctl -u {{ snapshots_verify_unit }}.service.
+  vars:
+    st: "{{ snapshots_client_st }}"
+
+# The vault nodes also hold credentials and must not listen on rpcbind's port.
+- name: Verify the vault node's credentials and listeners
+  ansible.builtin.assert:
+    that:
+      - st.credentials.stdout | trim == 'root:root 400'
+      - st.listeners.stdout_lines | select('search', ':111\s') | list == []
+    fail_msg: >-
+      {{ snapshots_openbao_credentials }} is '{{ st.credentials.stdout | trim }}{{ st.credentials.stderr | trim }}'
+      (want root:root 400), or something listens on port 111.
+  vars:
+    st: "{{ snapshots_client_st }}"
+  when: snapshots_verify_unit == 'openbao-raft-snapshot'
+
+- name: Report {{ snapshots_verify_unit }}
+  ansible.builtin.debug:
+    msg: "{{ (snapshots_client_st.service.stdout_lines + snapshots_client_st.next.stdout_lines) | join(', ') }}"

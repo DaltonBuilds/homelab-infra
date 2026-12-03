@@ -1,0 +1,45 @@
+---
+# HOMELAB-95 (Phase 1.11, fast-path slice): OpenBao Raft snapshots (HOMELAB-96) and RKE2
+# etcd snapshots (HOMELAB-97) land on nfs-01, off their own VMs. Garage and the AWS Object
+# Lock copy are deferred (1.11a-e). nfs-01 runs on pve-01, with vault-01 and prod-w-03:
+# this covers losing a VM or its disk, not losing pve-01.
+
+# Each job mounts its export only while it runs, in its own mount namespace, so the
+# snapshots aren't reachable from the client between runs.
+snapshots_nfs_server: "{{ hostvars['nfs-01'].ansible_host }}"
+# hard: a stalled server pauses the copy rather than failing it half-written; the unit's
+# TimeoutStartSec stops a run that never finishes.
+snapshots_mount_options: vers=4.2,hard,noatime,nosuid,nodev,noexec
+
+# A file is pruned once it's older than the retention, but the newest min_keep never are,
+# so a job that stops working doesn't age out the last good copies. ZFS snapshots of the
+# pool (every 6h, 28 days; nfs_server) keep pruned files recoverable for a while longer.
+
+# --- OpenBao (vault nodes) ---
+snapshots_openbao_export: /tank/openbao-raft
+# Every node runs the timer; only the active node takes the snapshot. Offset from the ZFS
+# snapshots of the pool (00/06/12/18).
+snapshots_openbao_calendar: "*-*-* 02/6:00:00"
+snapshots_openbao_retention_days: 30
+snapshots_openbao_min_keep: 20
+# The node logs in to its own address, so OpenBao sees that address as the source and the
+# secret_id's CIDR binding holds (127.0.0.1 is refused). The listener certificate has the
+# address as an IP SAN.
+snapshots_openbao_addr: https://{{ ansible_host }}:8200
+snapshots_openbao_cacert: /etc/openbao/ca.pem
+# Written by openbao/openbao-auth.sh snapshot-credentials (root token), never by Ansible.
+snapshots_openbao_credentials: /etc/openbao/snapshot-approle.json
+# verify fails when the newest snapshot on nfs-01 is older than this (6h plus slack).
+snapshots_openbao_max_age_hours: 7
+
+# --- RKE2 etcd (homelab-prod server) ---
+snapshots_etcd_export: /tank/etcd-homelab-prod
+# RKE2 writes its scheduled snapshots here (rke2 role: every 12h, 5 kept on the node).
+snapshots_etcd_source: /var/lib/rancher/rke2/server/db/snapshots
+# Hourly, so a snapshot lands within the hour it's taken, on-demand ones included.
+snapshots_etcd_calendar: "*-*-* *:20:00"
+snapshots_etcd_retention_days: 30
+snapshots_etcd_min_keep: 10
+# By the Unix time in the snapshot's name, so this is the newest snapshot's age, not its
+# copy's (12h plus slack).
+snapshots_etcd_max_age_hours: 13

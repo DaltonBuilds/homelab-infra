@@ -1,0 +1,24 @@
+---
+# HOMELAB-95/96/97: read-only checks of the snapshot jobs and of what reached nfs-01.
+# Changes nothing; safe to run at any time.
+- name: Verify the jobs
+  hosts: vault:prod-cp-01
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Verify
+      ansible.builtin.include_role:
+        name: snapshots
+        tasks_from: verify_client
+      vars:
+        snapshots_verify_unit: "{{ 'openbao-raft-snapshot' if inventory_hostname in groups['vault'] else 'rke2-etcd-snapshot-copy' }}"
+
+- name: Verify the snapshots on nfs-01
+  hosts: nfs-01
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Verify
+      ansible.builtin.include_role:
+        name: snapshots
+        tasks_from: verify_nfs

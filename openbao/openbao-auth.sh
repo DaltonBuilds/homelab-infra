@@ -3,14 +3,20 @@
 # with the credentials kept in pass (Phase 0.12).
 #
 #   openbao/openbao-auth.sh apply               KV v2 at secret/, both policies, the AppRole mount
-#                                               and roles, one canary per prefix; then report them
+#                                               and roles, one canary per prefix, and the
+#                                               snapshot-agent policy and role; then report them
 #   openbao/openbao-auth.sh credentials ROLE..  issue a secret_id for each role and store it with
 #                                               the role_id in pass; older secret_ids are destroyed
 #   openbao/openbao-auth.sh check [ROLE..]      from the workstation: log in with each AppRole from
 #                                               pass and prove its token's scope; then prove that
 #                                               a login from outside the bound CIDRs is refused
+#   openbao/openbao-auth.sh snapshot-credentials [NODE..]
+#                                               HOMELAB-96: issue each vault node its own
+#                                               snapshot-agent secret_id, bound to that node's
+#                                               address, and write it to the node; prove it logs
+#                                               in from there only; older ones are destroyed
 #
-# apply and credentials need the root token. Run them from a plain terminal (no session
+# apply, credentials and snapshot-credentials need the root token. Run them from a plain terminal (no session
 # recording, no AI-assisted shell). As in pki/openbao-pki.sh, every root operation runs over
 # SSH against the active node's localhost, and the root token goes from pass into the node's
 # token helper unseen and is removed on exit. check needs no root token; it runs on the LAN,
@@ -131,11 +137,14 @@ apply() {
   write_policies
   ensure_approle
   write_roles
+  write_snapshot_role
   write_canaries
   report_roles
+  report_snapshot_role
   logout
   say ""
   say "next: openbao/openbao-auth.sh credentials $ROLES   (then: check)"
+  say "      openbao/openbao-auth.sh snapshot-credentials   (HOMELAB-96)"
 }
 
 # --- credentials -------------------------------------------------------------------------
@@ -255,9 +264,145 @@ check() {
   done
 }
 
+# --- snapshot-agent (HOMELAB-96) ---------------------------------------------------------
+#
+# The Raft snapshot timer on each vault node (ansible role snapshots) logs in with this
+# role. Unlike the workstation roles, each node holds its own secret_id, bound to its own
+# address, and nothing is kept in pass: a lost or leaked one is replaced by running
+# snapshot-credentials again. The job logs in to the node's own address, not 127.0.0.1, so
+# the source address it presents is the node's.
+
+SNAPSHOT_ROLE="snapshot-agent"
+SNAPSHOT_CREDS="/etc/openbao/snapshot-approle.json"
+
+snapshot_cidrs() {
+  local n out=""
+  for n in $OPENBAO_NODES; do out="${out:+$out,}$n/32"; done
+  echo "$out"
+}
+
+write_snapshot_role() {
+  [[ -f "$POLICY_DIR/$SNAPSHOT_ROLE.hcl" ]] || die "$POLICY_DIR/$SNAPSHOT_ROLE.hcl not found"
+  bao_ policy write "$SNAPSHOT_ROLE" - <"$POLICY_DIR/$SNAPSHOT_ROLE.hcl" >/dev/null
+  say "ok      policy $SNAPSHOT_ROLE (from openbao/policies/$SNAPSHOT_ROLE.hcl)"
+  # A snapshot takes seconds; a token outlives the job by minutes at most.
+  bao_ write "auth/approle/role/$SNAPSHOT_ROLE" token_policies="$SNAPSHOT_ROLE" token_type=service \
+    token_ttl=15m token_max_ttl=15m token_num_uses=0 \
+    secret_id_ttl=0 secret_id_num_uses=0 bind_secret_id=true \
+    secret_id_bound_cidrs="$(snapshot_cidrs)" token_bound_cidrs="$(snapshot_cidrs)" >/dev/null
+  say "ok      role approle/$SNAPSHOT_ROLE"
+}
+
+report_snapshot_role() {
+  local info want
+  want="$(jq -cn --arg c "$(snapshot_cidrs)" '$c | split(",") | '"$CIDR_NORM")"
+  info="$(bao_ read -format=json "auth/approle/role/$SNAPSHOT_ROLE")"
+  jq -e --arg p "$SNAPSHOT_ROLE" --argjson c "$want" '.data
+    | .token_policies == [$p] and .token_ttl == 900 and .token_max_ttl == 900
+      and .secret_id_ttl == 0 and .secret_id_num_uses == 0 and .bind_secret_id == true
+      and (.secret_id_bound_cidrs | '"$CIDR_NORM"') == $c and (.token_bound_cidrs | '"$CIDR_NORM"') == $c' >/dev/null <<<"$info" \
+    || die "approle/$SNAPSHOT_ROLE doesn't match what apply wrote: $(jq -c '.data | {token_policies, token_ttl, token_max_ttl, secret_id_bound_cidrs, token_bound_cidrs}' <<<"$info")"
+  say "        $SNAPSHOT_ROLE: policy $SNAPSHOT_ROLE, token 15m, secret_id no expiry, CIDRs $(snapshot_cidrs)"
+}
+
+# SSH to a vault node other than the active one ($NODE stays the active node for bao_).
+on_host() {
+  local host="$1"
+  shift
+  # shellcheck disable=SC2029  # expanding on the client side is the point
+  "$OPENBAO_SSH" "${OPENBAO_SSH_USER}@${host}" "$(printf '%q ' "$@")"
+}
+
+# Accessors of the secret_ids issued to node IP (by their metadata), one per line.
+snapshot_accessors_for() {
+  local ip="$1" a
+  for a in $(bao_ list -format=json "auth/approle/role/$SNAPSHOT_ROLE/secret-id" 2>/dev/null | jq -r '.[]' || true); do
+    if bao_ write -format=json "auth/approle/role/$SNAPSHOT_ROLE/secret-id-accessor/lookup" secret_id_accessor="$a" \
+      | jq -e --arg n "$ip" '.data.metadata.node == $n' >/dev/null; then
+      echo "$a"
+    fi
+  done
+  return 0
+}
+
+destroy_snapshot_accessor() {
+  bao_ write "auth/approle/role/$SNAPSHOT_ROLE/secret-id-accessor/destroy" secret_id_accessor="$1" >/dev/null \
+    || say "warning: destroy secret_id accessor $1 on approle/$SNAPSHOT_ROLE by hand"
+}
+
+# Runs as root on the node: stdin into a 0400 root:root file, renamed into place.
+# shellcheck disable=SC2016  # expanded on the node
+SNAPSHOT_WRITE='set -eu; umask 077; t=$(mktemp "$(dirname "$1")/.snapshot-approle.XXXXXX")
+trap '\''rm -f "$t"'\'' EXIT; cat >"$t"; chown root:root "$t"; chmod 0400 "$t"; mv "$t" "$1"; trap - EXIT'
+
+# Runs as root on the node: log in with the file from ADDR, print the token's capabilities
+# on the snapshot path and on a policy, revoke it. Exit 3 when the login is refused.
+# shellcheck disable=SC2016  # expanded on the node
+SNAPSHOT_PROBE='set -u
+if ! t=$(VAULT_ADDR="$1" bao write -field=token auth/approle/login - <"$2" 2>&1); then
+  case "$t" in *unauthorized*|*"source address"*|*"permission denied"*) exit 3 ;; esac
+  printf "%s
+" "$t" | head -n 3; exit 2
+fi
+c=$(VAULT_ADDR="$1" VAULT_TOKEN=$t bao token capabilities sys/storage/raft/snapshot)
+p=$(VAULT_ADDR="$1" VAULT_TOKEN=$t bao token capabilities sys/policies/acl/snapshot-agent)
+VAULT_ADDR="$1" VAULT_TOKEN=$t bao token revoke -self >/dev/null 2>&1
+echo "$c $p"'
+
+issue_snapshot_credentials() {
+  local ip="$1" json accessor old a out rc=0
+  old="$(snapshot_accessors_for "$ip")"
+  json="$(bao_ write -format=json "auth/approle/role/$SNAPSHOT_ROLE/secret-id" \
+    cidr_list="$ip/32" token_bound_cidrs="$ip/32" metadata="{\"node\":\"$ip\"}")" \
+    || die "$ip: issuing a secret_id failed"
+  accessor="$(printf '%s' "$json" | jq -r '.data.secret_id_accessor')"
+
+  # role_id and secret_id cross on stdin only.
+  if ! { bao_ read -field=role_id "auth/approle/role/$SNAPSHOT_ROLE/role-id"; echo; printf '%s' "$json" | jq -r '.data.secret_id'; } \
+    | jq -Rn '[inputs | select(length > 0)] | {role_id: .[0], secret_id: .[1]}' \
+    | on_host "$ip" sudo sh -c "$SNAPSHOT_WRITE" sh "$SNAPSHOT_CREDS"; then
+    json=""
+    destroy_snapshot_accessor "$accessor"
+    die "$ip: writing $SNAPSHOT_CREDS failed; the new secret_id was destroyed"
+  fi
+  json=""
+  say "issued  $ip: secret_id accessor $accessor, written to $SNAPSHOT_CREDS (root 0400)"
+
+  # From the node's own address: read on the snapshot path, nothing else.
+  # shellcheck disable=SC2086  # OPENBAO_NODE_ENV holds VAR=value words
+  out="$(on_host "$ip" sudo env $OPENBAO_NODE_ENV sh -c "$SNAPSHOT_PROBE" sh "https://$ip:8200" "$SNAPSHOT_CREDS")" \
+    || die "$ip: logging in with the new credentials from https://$ip:8200 failed (exit $?): $out"
+  [[ "$out" == "read deny" ]] || die "$ip: the token's capabilities are '$out', not 'read deny'"
+  say "ok      $ip: login from $ip; reads sys/storage/raft/snapshot, denied sys/policies"
+
+  # From loopback: outside the secret_id's CIDR, so refused.
+  # shellcheck disable=SC2086
+  out="$(on_host "$ip" sudo env $OPENBAO_NODE_ENV sh -c "$SNAPSHOT_PROBE" sh "https://127.0.0.1:8200" "$SNAPSHOT_CREDS")" || rc=$?
+  [[ $rc -eq 3 ]] || die "$ip: a login from 127.0.0.1 wasn't refused (exit $rc, $out); fix the secret_id's CIDR"
+  say "ok      $ip: login from 127.0.0.1 refused"
+
+  for a in $old; do
+    [[ "$a" == "$accessor" ]] && continue
+    destroy_snapshot_accessor "$a"
+    say "revoked $ip: older secret_id accessor $a"
+  done
+}
+
+snapshot_credentials() {
+  local ip nodes="${*:-$OPENBAO_NODES}"
+  for ip in $nodes; do
+    [[ " $OPENBAO_NODES " == *" $ip "* ]] || die "$ip is not one of $OPENBAO_NODES"
+  done
+  find_active
+  login
+  for ip in $nodes; do issue_snapshot_credentials "$ip"; done
+  logout
+}
+
 case "${1:-}" in
   apply) apply ;;
   credentials) shift; credentials "$@" ;;
   check) shift; check "$@" ;;
-  *) die "usage: $0 apply|credentials ROLE...|check [ROLE...]" ;;
+  snapshot-credentials) shift; snapshot_credentials "$@" ;;
+  *) die "usage: $0 apply|credentials ROLE...|check [ROLE...]|snapshot-credentials [NODE...]" ;;
 esac

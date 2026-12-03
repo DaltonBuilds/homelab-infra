@@ -1,0 +1,85 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# HOMELAB-96 (Phase 1.11f). Run by openbao-raft-snapshot.timer on every vault node; only
+# the active node acts. Saves a Raft snapshot straight onto nfs-01, checks the archive
+# against its own SHA256SUMS, then renames it into place: a file named *.snap on nfs-01
+# passed the check. Nothing is written to this node's disk.
+set -euo pipefail
+umask 077
+
+export VAULT_ADDR={{ snapshots_openbao_addr }} VAULT_CACERT={{ snapshots_openbao_cacert }}
+unset VAULT_TOKEN
+mnt=${RUNTIME_DIRECTORY:?run through openbao-raft-snapshot.service}
+host={{ inventory_hostname }}
+retention_days={{ snapshots_openbao_retention_days }}
+min_keep={{ snapshots_openbao_min_keep }}
+
+# sys/leader needs no token. A sealed or unreachable node fails here, visibly.
+if [ "$(bao read -field=is_self sys/leader)" != true ]; then
+  echo "standby: the active node takes the snapshot"
+  exit 0
+fi
+
+token=""
+partial=""
+cleanup() {
+  if [ -n "$token" ]; then
+    VAULT_TOKEN=$token bao token revoke -self >/dev/null 2>&1 || echo "warning: revoking the token failed; it expires in 15 minutes" >&2
+  fi
+  if [ -n "$partial" ]; then rm -f "$partial" "$partial.sha256"; fi
+  if mountpoint -q "$mnt"; then umount "$mnt"; fi
+}
+trap cleanup EXIT
+
+# Credentials on stdin, token in the environment only.
+token=$(bao write -field=token auth/approle/login - <{{ snapshots_openbao_credentials }})
+
+mount -t nfs4 -o {{ snapshots_mount_options }} {{ snapshots_nfs_server }}:{{ snapshots_openbao_export }} "$mnt"
+
+name="openbao-raft-$(date -u +%Y%m%dT%H%M%SZ)-$host.snap"
+partial="$mnt/.$name.partial"
+VAULT_TOKEN=$token bao operator raft snapshot save "$partial"
+VAULT_TOKEN=$token bao token revoke -self >/dev/null 2>&1 || echo "warning: revoking the token failed; it expires in 15 minutes" >&2
+token=""
+
+# bao 2.6 has no `operator raft snapshot inspect`. The archive is a gzipped tar whose
+# SHA256SUMS lists meta.json and state.bin; check each member against it, streamed, never
+# extracted to disk. This is the check inspect makes.
+members=$(tar -tzf "$partial")
+sums=$(tar -xzOf "$partial" SHA256SUMS)
+for m in meta.json state.bin; do
+  if ! grep -qx "$m" <<<"$members"; then
+    echo "error: $m is missing from the snapshot; members: $(tr '\n' ' ' <<<"$members")" >&2
+    exit 1
+  fi
+  want=$(awk -v m="$m" '$2 == m { print $1 }' <<<"$sums")
+  got=$(tar -xzOf "$partial" "$m" | sha256sum | cut -d' ' -f1)
+  if [ -z "$want" ] || [ "$want" != "$got" ]; then
+    echo "error: $m doesn't match the snapshot's SHA256SUMS (want '$want', got '$got')" >&2
+    exit 1
+  fi
+done
+meta=$(tar -xzOf "$partial" meta.json | jq -c '{ID, Index, Term, Size}')
+
+# The sidecar first, so a *.snap never lacks its checksum.
+sum=$(sha256sum "$partial" | cut -d' ' -f1)
+printf '%s  %s\n' "$sum" "$name" >"$partial.sha256"
+mv "$partial.sha256" "$mnt/$name.sha256"
+mv "$partial" "$mnt/$name"
+partial=""
+echo "saved $name: SHA256SUMS ok, meta $meta, sha256 $sum, $(stat -c %s "$mnt/$name") bytes"
+
+# Leftovers of a run that was killed mid-copy.
+find "$mnt" -maxdepth 1 -type f -name '.*.partial*' -mmin +60 -print -delete
+
+# Older than the retention and not among the newest min_keep.
+cutoff=$(( $(date +%s) - retention_days * 86400 ))
+find "$mnt" -maxdepth 1 -type f -name 'openbao-raft-*.snap' -printf '%T@ %f\n' | sort -rn |
+  tail -n +$(( min_keep + 1 )) |
+  while read -r mtime f; do
+    if [ "${mtime%.*}" -lt "$cutoff" ]; then
+      rm -f "$mnt/$f" "$mnt/$f.sha256"
+      echo "pruned $f"
+    fi
+  done
+echo "kept $(find "$mnt" -maxdepth 1 -type f -name 'openbao-raft-*.snap' | wc -l) snapshots on {{ snapshots_nfs_server }}:{{ snapshots_openbao_export }}"

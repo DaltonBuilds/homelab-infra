@@ -1,8 +1,22 @@
 ---
 # HOMELAB-88. NFSv4 only (one port, no rpcbind/mountd), from homelab-prod. The server
 # itself is HOMELAB-89 (1.7a); the rule can exist before it does.
+# HOMELAB-96: and from each vault node, for the OpenBao Raft snapshots. The exports
+# (nfs_server_datasets) narrow each dataset to its own clients.
 vm_baseline_firewall_rules:
   - port: 2049
     proto: tcp
     from: 192.168.50.0/24
     comment: nfs
+  - port: 2049
+    proto: tcp
+    from: 192.168.40.20
+    comment: nfs-openbao-snapshots
+  - port: 2049
+    proto: tcp
+    from: 192.168.40.21
+    comment: nfs-openbao-snapshots
+  - port: 2049
+    proto: tcp
+    from: 192.168.40.22
+    comment: nfs-openbao-snapshots

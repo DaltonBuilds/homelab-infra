@@ -1,0 +1,59 @@
+---
+# HOMELAB-96 (Phase 1.11f): scheduled Raft snapshots from the vault nodes to nfs-01. The
+# AppRole credentials come from openbao/openbao-auth.sh snapshot-credentials (root token);
+# this only checks they're there and locked down.
+- name: Look for the snapshot-agent credentials
+  ansible.builtin.stat:
+    path: "{{ snapshots_openbao_credentials }}"
+  register: snapshots_openbao_creds
+
+- name: Require the snapshot-agent credentials
+  ansible.builtin.assert:
+    that:
+      - snapshots_openbao_creds.stat.exists
+    fail_msg: >-
+      {{ snapshots_openbao_credentials }} is missing on {{ inventory_hostname }}. From a plain
+      terminal on VLAN 10: openbao/openbao-auth.sh apply, then
+      openbao/openbao-auth.sh snapshot-credentials.
+    quiet: true
+
+- name: Keep the credentials readable by root only
+  ansible.builtin.file:
+    path: "{{ snapshots_openbao_credentials }}"
+    state: file
+    owner: root
+    group: root
+    mode: '0400'
+
+# Only the NFSv4 client is used. Recommends would add more NFSv3 helpers.
+- name: Install the NFS client
+  ansible.builtin.apt:
+    name: nfs-common
+    install_recommends: false
+    cache_valid_time: 3600
+
+# nfs-common depends on rpcbind, which NFSv4 clients don't use. Masked, so it never listens
+# on port 111 on a vault node (ufw would block it anyway).
+- name: Mask rpcbind
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: false
+    masked: true
+    state: stopped
+  loop:
+    - rpcbind.socket
+    - rpcbind.service
+  # A dry run of the first install has no rpcbind yet.
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Install the snapshot job
+  ansible.builtin.include_tasks: job.yaml
+  vars:
+    snapshots_job:
+      ticket: HOMELAB-96
+      unit: openbao-raft-snapshot
+      description: Save an OpenBao Raft snapshot to nfs-01 (active node only)
+      template: openbao-raft-snapshot.sh.j2
+      script: /usr/local/sbin/openbao-raft-snapshot
+      calendar: "{{ snapshots_openbao_calendar }}"
+      after: openbao.service

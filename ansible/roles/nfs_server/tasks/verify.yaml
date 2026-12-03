@@ -19,6 +19,9 @@
         /usr/sbin/zfs get -H -o name,property,value compression,atime,quota,mounted
         {{ nfs_server_datasets | map(attribute='name') | map('regex_replace', '^', nfs_server_pool ~ '/') | join(' ') }}
       exports: /usr/sbin/exportfs -s
+      owners: >-
+        /usr/bin/stat -c '%n %u:%g %a'
+        {{ nfs_server_datasets | map(attribute='name') | map('regex_replace', '^', '/' ~ nfs_server_pool ~ '/') | join(' ') }}
       versions: /usr/bin/cat /proc/fs/nfsd/versions
       nfs_active: /usr/bin/systemctl is-active nfs-server
       timer: /bin/sh -c '/usr/bin/systemctl is-enabled homelab-zfs-snapshot.timer; /usr/bin/systemctl is-active homelab-zfs-snapshot.timer'
@@ -57,17 +60,22 @@
       - st.datasets.stdout is search('(?m)^' ~ ds ~ '\tatime\toff$')
       - st.datasets.stdout is search('(?m)^' ~ ds ~ '\tquota\t' ~ (item.quota | regex_escape) ~ '$')
       - st.datasets.stdout is search('(?m)^' ~ ds ~ '\tmounted\tyes$')
-      # One export line per dataset, to its one client network.
-      - exports | length == 1
-      - exports[0] is search('^/' ~ ds ~ '\s+' ~ (item.clients | regex_escape) ~ '\(')
-      - exports[0] is search('[(,]rw[,)]') and exports[0] is search('[(,]sync[,)]')
-      - exports[0] is search('[(,]no_root_squash[,)]')
-    fail_msg: Dataset or export for {{ ds }} differs. Review `zfs get all {{ ds }}` and `exportfs -s`.
+      # One export line per client, and no other clients.
+      - exports | map('regex_replace', '^\S+\s+([^(]+)\(.*$', '\\1') | sort == item.clients | sort
+      - exports | select('search', '[(,]rw[,)]') | select('search', '[(,]sync[,)]') | list | length == exports | length
+      # no_root_squash, or all_squash to the dataset's owner. exportfs adds its defaults and
+      # orders options its own way, so each is looked for on its own.
+      - exports | reject('search', '[(,]' ~ squash ~ '[,)]') | list == []
+      - item.owner is not defined or exports | reject('search', '[(,]anonuid=' ~ item.owner ~ '[,)]') | list == []
+      - st.owners.stdout is search('(?m)^/' ~ ds ~ ' ' ~ (item.owner | default(0)) ~ ':' ~ (item.owner | default(0)) ~ ' ')
+      - item.mode is not defined or st.owners.stdout is search('(?m)^/' ~ ds ~ ' \\S+ ' ~ (item.mode | int | string) ~ '$')
+    fail_msg: Dataset or export for {{ ds }} differs. Review `zfs get all {{ ds }}`, `exportfs -s` and `stat /{{ ds }}`.
     quiet: true
   vars:
     st: "{{ nfs_server_state_by_name }}"
     ds: "{{ nfs_server_pool }}/{{ item.name }}"
     exports: "{{ st.exports.stdout_lines | select('search', '^/' ~ ds ~ '\\s') | list }}"
+    squash: "{{ 'all_squash' if 'all_squash' in item.options else 'no_root_squash' }}"
   loop: "{{ nfs_server_datasets }}"
   loop_control:
     label: "{{ item.name }}"
@@ -78,7 +86,7 @@
       - st.nfs_active.stdout | trim == 'active'
       - st.versions.stdout is search('-3(\s|$)')
       - st.versions.stdout is search('\+4\.2')
-      - st.exports.stdout_lines | length == nfs_server_datasets | length
+      - st.exports.stdout_lines | length == nfs_server_datasets | map(attribute='clients') | map('length') | sum
       - st.timer.stdout_lines == ['enabled', 'active']
       - st.last_run.stdout | trim == 'Result=success'
       - nfs_server_newest_age_h | float >= 0

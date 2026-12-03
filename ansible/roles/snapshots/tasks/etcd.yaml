@@ -1,0 +1,15 @@
+---
+# HOMELAB-97: copy homelab-prod's etcd snapshots from the server to nfs-01. RKE2 keeps
+# taking them on its own schedule (rke2 role); this only copies. vm_baseline installs the
+# NFS client on Kubernetes nodes.
+- name: Install the copy job
+  ansible.builtin.include_tasks: job.yaml
+  vars:
+    snapshots_job:
+      ticket: HOMELAB-97
+      unit: rke2-etcd-snapshot-copy
+      description: Copy RKE2 etcd snapshots to nfs-01
+      template: rke2-etcd-snapshot-copy.sh.j2
+      script: /usr/local/sbin/rke2-etcd-snapshot-copy
+      calendar: "{{ snapshots_etcd_calendar }}"
+      read_only: "{{ snapshots_etcd_source }}"

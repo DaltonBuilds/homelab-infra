@@ -1,0 +1,69 @@
+---
+# Read-only, on nfs-01: the newest snapshot of each kind is recent and matches its .sha256
+# (recomputed here, so this checks what reached the disk). For OpenBao, a file named
+# *.snap also passed the SHA256SUMS check before it was renamed into place.
+- name: Read the newest snapshot of each kind
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      cd {{ item.dir }}
+      # "<time> <name>" of the newest: etcd by the Unix time in its name (a copy's mtime is
+      # when it was copied), OpenBao by mtime (written in place, so when it was taken).
+      if [ {{ item.time }} = name ]; then
+        newest=$(find . -maxdepth 1 -type f -name '{{ item.pattern }}' ! -name '*.sha256' -printf '%f\n' |
+          sed -nE 's/^(.*-([0-9]{10,})(\.[a-z]+)?)$/\2 \1/p' | sort -rn | head -n 1)
+      else
+        newest=$(find . -maxdepth 1 -type f -name '{{ item.pattern }}' ! -name '*.sha256' -printf '%T@ %f\n' | sort -rn | head -n 1)
+      fi
+      count=$(find . -maxdepth 1 -type f -name '{{ item.pattern }}' ! -name '*.sha256' | wc -l)
+      stale=$(find . -maxdepth 1 -type f -name '.*.partial*' -mmin +60 | wc -l)
+      bytes=$(du -sb . | cut -f1)
+      if [ -z "$newest" ]; then
+        printf '{"newest": "", "age_h": -1, "sha256": "none", "count": 0, "stale": %d, "bytes": %d}\n' "$stale" "$bytes"
+        exit 0
+      fi
+      f=${newest#* }
+      taken=${newest%% *}
+      if sha256sum -c --quiet "$f.sha256" >/dev/null 2>&1; then sum=ok; else sum=mismatch; fi
+      age=$(( $(date +%s) - ${taken%.*} ))
+      printf '{"newest": "%s", "age_h": %d.%d, "sha256": "%s", "count": %d, "stale": %d, "bytes": %d}\n' \
+        "$f" $(( age / 3600 )) $(( age % 3600 * 10 / 3600 )) "$sum" "$count" "$stale" "$bytes"
+    executable: /bin/bash
+  loop: "{{ snapshots_kinds }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: snapshots_nfs_state
+  changed_when: false
+  check_mode: false
+  vars:
+    snapshots_kinds:
+      - name: openbao
+        dir: "{{ snapshots_openbao_export }}"
+        pattern: openbao-raft-*.snap
+        time: mtime
+        max_age_hours: "{{ snapshots_openbao_max_age_hours }}"
+      - name: etcd
+        dir: "{{ snapshots_etcd_export }}"
+        pattern: etcd-snapshot-*
+        time: name
+        max_age_hours: "{{ snapshots_etcd_max_age_hours }}"
+
+- name: Verify the snapshots on nfs-01
+  ansible.builtin.assert:
+    that:
+      - s.newest != ''
+      - s.age_h | float < item.item.max_age_hours | float
+      - s.sha256 == 'ok'
+      - s.stale == 0
+    fail_msg: >-
+      {{ item.item.name }} snapshots in {{ item.item.dir }}: {{ s }}. Want one newer than
+      {{ item.item.max_age_hours }} h matching its .sha256, and no leftover .partial files.
+  vars:
+    s: "{{ item.stdout | from_json }}"
+  loop: "{{ snapshots_nfs_state.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Report the snapshots on nfs-01
+  ansible.builtin.debug:
+    msg: "{{ dict(snapshots_nfs_state.results | map(attribute='item.name') | zip(snapshots_nfs_state.results | map(attribute='stdout') | map('from_json'))) }}"
