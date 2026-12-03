@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# {{ snapshots_job.ticket }}.
+[Unit]
+Description={{ snapshots_job.description }} ({{ snapshots_job.calendar }})
+
+[Timer]
+OnCalendar={{ snapshots_job.calendar }}
+# A run missed while the node was off happens at boot.
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

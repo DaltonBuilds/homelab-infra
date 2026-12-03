@@ -27,7 +27,8 @@ homelab-infra/
 │       ├── vyos_router/             # VyOS VRRP next hop and BGP on bgp-01/bgp-02
 │       ├── vault_vm/                # OpenBao VMs vault-01/02/03: create, check, bootstrap
 │       ├── vault_baseline/          # OpenBao VM hardening, firewall, pinned package, openbao.hcl and TLS
-│       └── rke2/                    # homelab-prod: pinned RKE2 server/agents, CIS profile, Cilium values
+│       ├── rke2/                    # homelab-prod: pinned RKE2 server/agents, CIS profile, Cilium values
+│       └── snapshots/               # OpenBao Raft and RKE2 etcd snapshots to nfs-01, and their checks
 ├── gcp/vault-kms.sh                 # GCP KMS key + service account for OpenBao auto-unseal
 ├── pki/root-ca.sh                   # offline root CA ceremony: create, sign the intermediate, safe copy
 ├── pki/homelab-root-ca.crt          # the root certificate (public)
@@ -671,8 +672,27 @@ mise exec -- ansible-playbook ansible/playbooks/rke2-verify.yaml   # read-only; 
 - **CIS profile, on.** Pod Security `restricted` everywhere except `kube-system`, and RKE2's default NetworkPolicies in `kube-system`, `kube-public` and `default`. A namespace that needs more gets a `pod-security.kubernetes.io/enforce` label through GitOps. The role adds the kernel parameters kubelet requires and, on the server, the `etcd` user. Secrets are encrypted in etcd. The audit log is `/var/log/rke2/audit.log`, Metadata level; only RBAC changes log full bodies, never Secrets or ConfigMaps.
 - **Cilium.** Installed by RKE2 (`cni: cilium`) with values from `rke2-cilium-config.yaml`, written before the first start. kube-proxy replacement (the API at `192.168.50.30:6443` directly), native routing on VLAN 50, WireGuard between pods on different nodes, Hubble with relay and UI. BGP control plane enabled with no peers until 2.1. No ingress controller; Gateway API comes in 2.6.
 - **Control plane.** One server, tainted `CriticalAddonsOnly`; workloads run on the three workers. Losing prod-cp-01 stops the API until it's rebuilt from an etcd snapshot. HA control plane isn't in the design. Each node carries `topology.kubernetes.io/zone=<pve host>`, so spreading by zone spreads across hypervisors.
-- **etcd snapshots.** RKE2's default, set explicitly: `0 */12 * * *`, five kept, in `/var/lib/rancher/rke2/server/db/snapshots`. Copying them off the node is 1.11.
+- **etcd snapshots.** RKE2's default, set explicitly: `0 */12 * * *`, five kept, in `/var/lib/rancher/rke2/server/db/snapshots`. Copied to nfs-01 hourly: see [Snapshots to nfs-01](#snapshots-to-nfs-01).
 - **The API by name.** `prod-cp-01.homelab.internal` has no DNS record yet; agents and Cilium use the IP. The names in `rke2_tls_san` are already on the certificate.
+
+## Snapshots to nfs-01
+
+`playbooks/snapshots.yaml` (role `snapshots`, Phase 1.11 fast-path slice, [HOMELAB-95](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-95)) puts OpenBao Raft snapshots and homelab-prod's etcd snapshots on nfs-01, off their own VMs. Restore runbooks: [OpenBao](https://github.com/DaltonBuilds/homelab-odyssey/blob/main/docs/build/openbao-raft-restore.md), [etcd](https://github.com/DaltonBuilds/homelab-odyssey/blob/main/docs/build/rke2-etcd-restore.md). Garage and the off-site AWS copy are deferred. nfs-01 runs on pve-01, so this covers losing a VM or a disk, not losing pve-01.
+
+```sh
+mise exec -- ansible-playbook ansible/playbooks/nfs-server.yaml               # datasets and exports
+mise exec -- ansible-playbook ansible/playbooks/vm-baseline.yaml --limit nfs  # 2049/tcp from the vault nodes
+openbao/openbao-auth.sh apply                    # plain terminal, root token: snapshot-agent policy and role
+openbao/openbao-auth.sh snapshot-credentials     # plain terminal, root token: one secret_id per vault node
+mise exec -- ansible-playbook ansible/playbooks/snapshots.yaml                # jobs, a first run, checks
+mise exec -- ansible-playbook ansible/playbooks/snapshots-verify.yaml         # read-only, any time
+```
+
+- **OpenBao ([HOMELAB-96](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-96)).** `openbao-raft-snapshot.timer` on all three nodes at 02/08/14/20; only the active node acts. It logs in as AppRole `snapshot-agent` (policy: read `sys/storage/raft/snapshot` only; 15-minute tokens), saves the snapshot straight onto nfs-01, and checks the archive against its own `SHA256SUMS` before renaming it to `*.snap`. `bao` 2.6 has no `snapshot inspect`; this is the check it makes. Nothing is written to the node's disk.
+- **Credentials.** Each node has its own secret_id in `/etc/openbao/snapshot-approle.json` (root, 0400), bound to that node's address. The job logs in to the node's own address so that binding holds; a login from 127.0.0.1 is refused, and `snapshot-credentials` proves both. They aren't kept in `pass`: rerunning `snapshot-credentials` replaces them and destroys the old ones.
+- **etcd ([HOMELAB-97](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-97)).** `rke2-etcd-snapshot-copy.timer` on prod-cp-01 every hour at :20 copies each RKE2 snapshot that nfs-01 lacks and checks the copy. Ages and retention count from the Unix time in the snapshot's name, because over NFSv4.2 nfs-01 drops a client-set mtime (`touch -d` and `cp -p` succeed but don't stick; NFSv4.1 keeps them).
+- **On nfs-01.** `/tank/openbao-raft` (from the three vault nodes) and `/tank/etcd-homelab-prod` (from prod-cp-01 only), each with a `.sha256` beside every file. Every client user, root included, is squashed to one numeric owner (64096, 64097) that owns the directory, mode 0700. A snapshot holds every secret: OpenBao's encrypted under the KMS-wrapped root key, Kubernetes' under the key the join token unlocks. Kept 30 days, never fewer than the newest 20 (OpenBao) or 10 (etcd). The pool's ZFS snapshots keep pruned files for another 28 days.
+- **Jobs.** Each job mounts its export only while it runs, in the unit's own mount namespace. A failure retries twice, 5 minutes apart, then stays failed in `systemctl status` and the journal. `snapshots-verify.yaml` fails when a timer is off, a last run failed, the newest snapshot is too old (7 h OpenBao, 13 h etcd), or it doesn't match its `.sha256`. On the vault nodes, `rpcbind` (an `nfs-common` dependency NFSv4 doesn't use) is masked.
 
 ## Design references
 

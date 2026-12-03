@@ -1,0 +1,31 @@
+# {{ ansible_managed }}
+# {{ snapshots_job.ticket }}. Started by {{ snapshots_job.unit }}.timer. A failed run shows in
+# `systemctl status {{ snapshots_job.unit }}` and the journal, and fails playbooks/snapshots-verify.yaml.
+[Unit]
+Description={{ snapshots_job.description }}
+Wants=network-online.target
+After=network-online.target{{ ' ' ~ snapshots_job.after if snapshots_job.after is defined else '' }}
+# Retries ride out a blip (an election, an NFS stall, a boot-time run before unseal); a
+# fault that outlasts three tries stays failed.
+StartLimitIntervalSec=1h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart={{ snapshots_job.script }}
+Restart=on-failure
+RestartSec=5min
+# The export is mounted here, in this unit's own mount namespace, and only while it runs.
+RuntimeDirectory={{ snapshots_job.unit }}
+RuntimeDirectoryMode=0700
+PrivateMounts=yes
+PrivateTmp=yes
+# tmpfs, not yes: bao looks for ~/.bao at startup and exits on EACCES, but skips ENOENT.
+ProtectHome=tmpfs
+ProtectSystem=full
+{% if snapshots_job.read_only is defined %}
+ReadOnlyPaths={{ snapshots_job.read_only }}
+{% endif %}
+NoNewPrivileges=yes
+MemorySwapMax=0
+TimeoutStartSec=15min

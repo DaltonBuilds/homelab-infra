@@ -1,0 +1,52 @@
+---
+# HOMELAB-95/96/97 (Phase 1.11, fast path): OpenBao Raft snapshots and RKE2 etcd snapshots
+# to nfs-01, then the checks in snapshots-verify.yaml. Needs no OpenBao token.
+# First: nfs-server.yaml (the backup datasets and exports), vm-baseline.yaml --limit nfs
+# (ufw), and, from a plain terminal, openbao/openbao-auth.sh apply and snapshot-credentials.
+# -e snapshots_run_now=true runs each job once even when nothing changed.
+- name: OpenBao Raft snapshots
+  hosts: vault
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Apply the role
+      ansible.builtin.import_role:
+        name: snapshots
+        tasks_from: openbao
+
+- name: RKE2 etcd snapshot copies
+  hosts: prod-cp-01
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Apply the role
+      ansible.builtin.import_role:
+        name: snapshots
+        tasks_from: etcd
+
+# Check mode predicts changes it did not make, so post-change assertions would fail.
+- name: Verify the jobs
+  hosts: vault:prod-cp-01
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Verify
+      ansible.builtin.include_role:
+        name: snapshots
+        tasks_from: verify_client
+      vars:
+        snapshots_verify_unit: "{{ 'openbao-raft-snapshot' if inventory_hostname in groups['vault'] else 'rke2-etcd-snapshot-copy' }}"
+      when: not ansible_check_mode
+
+- name: Verify the snapshots on nfs-01
+  hosts: nfs-01
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Verify
+      ansible.builtin.include_role:
+        name: snapshots
+        tasks_from: verify_nfs
+      when: not ansible_check_mode

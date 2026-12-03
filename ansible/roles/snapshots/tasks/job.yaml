@@ -1,0 +1,46 @@
+---
+# Installs one snapshot job: its script, its service and timer, then runs it once after a
+# change so the play proves it works. Expects snapshots_job (see openbao.yaml, etcd.yaml).
+- name: Install the {{ snapshots_job.unit }} script
+  ansible.builtin.template:
+    src: "{{ snapshots_job.template }}"
+    dest: "{{ snapshots_job.script }}"
+    owner: root
+    group: root
+    mode: '0700'
+  register: snapshots_script
+
+- name: Install the {{ snapshots_job.unit }} units
+  ansible.builtin.template:
+    src: snapshot.{{ item }}.j2
+    dest: /etc/systemd/system/{{ snapshots_job.unit }}.{{ item }}
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - service
+    - timer
+  register: snapshots_units
+
+- name: Reload systemd after a unit change
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: snapshots_units is changed
+
+- name: Run {{ snapshots_job.unit }} on its timer
+  ansible.builtin.systemd_service:
+    name: "{{ snapshots_job.unit }}.timer"
+    enabled: true
+    # Restarted after a unit change, so a new schedule applies now.
+    state: "{{ 'restarted' if snapshots_units is changed else 'started' }}"
+  # A dry run of the first install has no unit to start.
+  when: not (ansible_check_mode and snapshots_units is changed)
+
+# Blocks until the run ends; a failed run fails the play. Runs only after a change, and
+# never in check mode (it writes to nfs-01).
+- name: Run {{ snapshots_job.unit }} once after a change
+  ansible.builtin.command: /usr/bin/systemctl start {{ snapshots_job.unit }}.service
+  when:
+    - snapshots_script is changed or snapshots_units is changed or snapshots_run_now | default(false) | bool
+    - not ansible_check_mode
+  changed_when: true

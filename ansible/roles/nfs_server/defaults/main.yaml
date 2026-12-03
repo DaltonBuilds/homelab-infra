@@ -6,15 +6,41 @@ nfs_server_pool: tank
 # by-id path, never /dev/sdX. The role only creates the pool on a disk with no signatures.
 nfs_server_pool_disk: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1
 
-# Each dataset is exported to one client network. quota counts the dataset, its children
-# and its snapshots; 800G of the 1 TiB pool keeps it under ~80% full, where ZFS slows.
+# Each dataset is exported to its own clients with its own options. quota counts the
+# dataset, its children and its snapshots; the quotas together stay under ~80% of the
+# 1 TiB pool, where ZFS slows.
+#
+# owner/mode (optional) are set on the dataset's root directory. The backup datasets
+# (HOMELAB-96/97) map every client user, root included, to one numeric owner that exists
+# nowhere else (all_squash), and only that owner can open the directory. A client that
+# isn't listed can't mount the export at all; secure (the default) also requires a
+# privileged source port, so an unprivileged process on a listed client can't either.
 nfs_server_datasets:
+  # no_root_squash: csi-driver-nfs creates and chowns volume directories as root. Residual
+  # risk recorded on HOMELAB-90: root in any homelab-prod pod is root on these files.
   - name: homelab-prod
     quota: 800G
-    clients: 192.168.50.0/24
-# no_root_squash: csi-driver-nfs creates and chowns volume directories as root. Residual
-# risk recorded on HOMELAB-90: root in any homelab-prod pod is root on these files.
-nfs_server_export_options: rw,sync,no_subtree_check,no_root_squash
+    clients:
+      - 192.168.50.0/24
+    options: rw,sync,no_subtree_check,no_root_squash
+  # HOMELAB-96: OpenBao Raft snapshots, from the three vault nodes only. A snapshot holds
+  # every secret (barrier-encrypted under the KMS-wrapped root key): treat it as secret.
+  - name: openbao-raft
+    quota: 10G
+    clients: "{{ groups['vault'] | map('extract', hostvars, 'ansible_host') | sort }}"
+    options: rw,sync,no_subtree_check,all_squash,anonuid=64096,anongid=64096
+    owner: 64096
+    mode: '0700'
+  # HOMELAB-97: RKE2 etcd snapshots, from homelab-prod's server only (not the whole VLAN,
+  # which the workers share). They hold every Kubernetes Secret, encrypted by RKE2's
+  # secrets-encryption with a key restored from the join token.
+  - name: etcd-homelab-prod
+    quota: 20G
+    clients:
+      - "{{ hostvars['prod-cp-01'].ansible_host }}"
+    options: rw,sync,no_subtree_check,all_squash,anonuid=64097,anongid=64097
+    owner: 64097
+    mode: '0700'
 
 # The guest has 4 GiB; uncapped, the ARC would take most of it.
 nfs_server_arc_max_bytes: 2147483648

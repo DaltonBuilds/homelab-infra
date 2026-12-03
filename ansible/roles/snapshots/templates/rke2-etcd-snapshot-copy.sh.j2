@@ -1,0 +1,64 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# HOMELAB-97 (Phase 1.11, fast path). Run by rke2-etcd-snapshot-copy.timer. Copies each
+# etcd snapshot RKE2 has taken that nfs-01 doesn't have yet, checks the copy, then renames
+# it into place with a .sha256 beside it. Retention counts from the Unix time RKE2 puts in
+# each name, not the file's mtime: over NFSv4.2, nfs-01 drops a client-set mtime, so a copy
+# can't keep the original's.
+set -euo pipefail
+umask 077
+
+src={{ snapshots_etcd_source }}
+mnt=${RUNTIME_DIRECTORY:?run through rke2-etcd-snapshot-copy.service}
+retention_days={{ snapshots_etcd_retention_days }}
+min_keep={{ snapshots_etcd_min_keep }}
+
+partial=""
+cleanup() {
+  if [ -n "$partial" ]; then rm -f "$partial" "$partial.sha256"; fi
+  if mountpoint -q "$mnt"; then umount "$mnt"; fi
+}
+trap cleanup EXIT
+
+mount -t nfs4 -o {{ snapshots_mount_options }} {{ snapshots_nfs_server }}:{{ snapshots_etcd_export }} "$mnt"
+
+copied=0
+for f in "$src"/etcd-snapshot-*; do
+  [ -f "$f" ] || continue
+  name=${f##*/}
+  # etcd writes a snapshot as <name>.part and renames it when it's complete.
+  case $name in *.part) continue ;; esac
+  [ -e "$mnt/$name" ] && continue
+
+  partial="$mnt/.$name.partial"
+  cp "$f" "$partial"
+  sum=$(sha256sum <"$f" | cut -d' ' -f1)
+  if [ "$(sha256sum <"$partial" | cut -d' ' -f1)" != "$sum" ]; then
+    echo "error: the copy of $name doesn't match the original" >&2
+    exit 1
+  fi
+  # The sidecar first, so a snapshot never lacks its checksum.
+  printf '%s  %s\n' "$sum" "$name" >"$partial.sha256"
+  mv "$partial.sha256" "$mnt/$name.sha256"
+  mv "$partial" "$mnt/$name"
+  partial=""
+  echo "copied $name: sha256 $sum, $(stat -c %s "$mnt/$name") bytes"
+  copied=$((copied + 1))
+done
+
+# Leftovers of a run that was killed mid-copy.
+find "$mnt" -maxdepth 1 -type f -name '.*.partial*' -mmin +60 -print -delete
+
+# Older than the retention and not among the newest min_keep, by the time in the name
+# (etcd-snapshot-<node>-<unix time>, maybe with an extension). Other names are left alone.
+cutoff=$(( $(date +%s) - retention_days * 86400 ))
+find "$mnt" -maxdepth 1 -type f -name 'etcd-snapshot-*' ! -name '*.sha256' -printf '%f\n' |
+  sed -nE 's/^(.*-([0-9]{10,})(\.[a-z]+)?)$/\2 \1/p' | sort -rn |
+  tail -n +$(( min_keep + 1 )) |
+  while read -r taken f; do
+    if [ "$taken" -lt "$cutoff" ]; then
+      rm -f "$mnt/$f" "$mnt/$f.sha256"
+      echo "pruned $f"
+    fi
+  done
+echo "copied $copied; kept $(find "$mnt" -maxdepth 1 -type f -name 'etcd-snapshot-*' ! -name '*.sha256' | wc -l) snapshots on {{ snapshots_nfs_server }}:{{ snapshots_etcd_export }}"
