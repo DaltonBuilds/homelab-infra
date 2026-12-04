@@ -8,9 +8,8 @@
     checks:
       docker: /usr/bin/systemctl is-active docker
       gh: /usr/bin/gh --version
-      image: >-
-        /usr/bin/docker image inspect {{ agent_harness_image }}
-        --format {{ '{{' }}index .Config.Labels "agent-harness.commit"{{ '}}' }}
+      # JSON, not --format: a Go template here would be templated twice by Ansible.
+      image: /usr/bin/docker image inspect {{ agent_harness_image }}
       current: /usr/bin/readlink /opt/agent-harness/current
       perms: /usr/bin/stat -c '%a %U' /etc/agent-harness/secrets.env /etc/agent-harness/gh-app-key.pem
       enabled: /usr/bin/systemctl is-enabled agent-harness
@@ -28,7 +27,7 @@
     that:
       - st.docker.stdout == 'active'
       - st.gh.rc == 0
-      - st.image.stdout | trim == agent_harness_sha
+      - (st.image.stdout | from_json)[0].Config.Labels['agent-harness.commit'] == agent_harness_sha
       - st.current.stdout | trim == agent_harness_dir
       - st.perms.stdout_lines == ['600 root', '600 root']
     fail_msg: agent-harness install differs on {{ inventory_hostname }}.

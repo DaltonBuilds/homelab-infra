@@ -226,7 +226,7 @@ check() {
       and ([$p | keys[] | select(. as $x | $k | index($x) | not)] | length == 0)
       and ([to_entries[] | select(.key | startswith("/vms/")) | .value] | all(. == $w[$pool]))' >/dev/null <<<"$perms" \
     || die "the token's rights differ from what apply grants: $perms"
-  say "ok      rights exactly: VM on /pool/$PVE_POOL; allocate on local-lvm; read on local and /nodes; SDN.Use on vmbr0"
+  say "ok      rights exactly: VM on /pool/$PVE_POOL; allocate on local-lvm and local-zfs; read on local and /nodes; SDN.Use on vmbr0"
 
   # Guests outside the pool are invisible, and their config is refused.
   body="$(pve_get '/cluster/resources?type=vm')"; code="${body##*$'\n'}"; body="${body%$'\n'*}"

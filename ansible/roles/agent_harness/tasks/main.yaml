@@ -148,11 +148,10 @@
 
 # ---- the sandbox image, built here (amd64) and labeled with its commit ----
 
+# JSON, not --format: Ansible would template a Go template's braces.
 - name: Read the image's commit label
-  ansible.builtin.command: >-
-    docker image inspect {{ agent_harness_image }}
-    --format {{ '{{' }}index .Config.Labels "agent-harness.commit"{{ '}}' }}
-  register: agent_harness_image_label
+  ansible.builtin.command: docker image inspect {{ agent_harness_image }}
+  register: agent_harness_image_info
   changed_when: false
   failed_when: false
   check_mode: false
@@ -163,7 +162,9 @@
       docker build -f deploy/Dockerfile -t {{ agent_harness_image }}
       --label agent-harness.commit={{ agent_harness_sha }} .
     chdir: "{{ agent_harness_dir }}"
-  when: (agent_harness_image_label.stdout | default('') | trim) != agent_harness_sha
+  when: >-
+    agent_harness_image_info.rc != 0 or
+    ((agent_harness_image_info.stdout | from_json)[0].Config.Labels | default({}, true)).get('agent-harness.commit') != agent_harness_sha
   changed_when: true
   notify: Restart agent-harness
 
