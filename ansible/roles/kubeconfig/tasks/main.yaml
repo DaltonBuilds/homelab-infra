@@ -75,13 +75,42 @@
   check_mode: false
   no_log: true
 
-# Compared as data, so key order and formatting don't count as a change. The wide line
-# keeps each base64 value on one line.
+# JSON, which kube/pass-credential.sh reads with jq. Compared as text: to_nice_json sorts
+# keys, so the same kubeconfig always renders the same and reruns change nothing.
 - name: Store the kubeconfig in pass
   ansible.builtin.command:
     argv: [pass, insert, --multiline, --force, "{{ kubeconfig_pass_entry }}"]
-    stdin: "{{ kubeconfig_new | to_nice_yaml(indent=2, width=100000) }}"
+    stdin: "{{ kubeconfig_new | to_nice_json }}"
   delegate_to: localhost
-  when: kubeconfig_stored.rc != 0 or (kubeconfig_stored.stdout | from_yaml) != kubeconfig_new
+  when: kubeconfig_stored.rc != 0 or kubeconfig_stored.stdout != (kubeconfig_new | to_nice_json)
   changed_when: true
   no_log: true
+
+# The same cluster and context, with the client credential swapped for the plugin. Nothing
+# here is secret: the server, the cluster CA certificate and a command line.
+- name: Write the workstation kubeconfig
+  ansible.builtin.copy:
+    dest: "{{ kubeconfig_workstation_file }}"
+    mode: "0600"
+    content: |
+      # Managed by homelab-infra ansible/playbooks/kubeconfig.yaml (HOMELAB-99). No secrets:
+      # kubectl gets the client certificate from pass through {{ kubeconfig_credential_plugin | basename }}.
+      {{ kubeconfig_file | to_nice_yaml(indent=2, width=100000) }}
+  delegate_to: localhost
+  vars:
+    kubeconfig_file:
+      apiVersion: v1
+      kind: Config
+      clusters: "{{ kubeconfig_new.clusters }}"
+      users:
+        - name: "{{ kubeconfig_user }}"
+          user:
+            exec:
+              apiVersion: client.authentication.k8s.io/v1
+              command: "{{ kubeconfig_credential_plugin }}"
+              args: ["{{ kubeconfig_name }}"]
+              interactiveMode: IfAvailable
+              provideClusterInfo: false
+      contexts: "{{ kubeconfig_new.contexts }}"
+      current-context: "{{ kubeconfig_name }}"
+      preferences: {}

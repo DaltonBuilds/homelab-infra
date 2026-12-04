@@ -7,7 +7,8 @@
 #
 # Decrypts pass entry homelab/kubeconfig/CLUSTER into a private temporary file (0600, in a
 # 0700 directory), exports KUBECONFIG to COMMAND only, and deletes the file when COMMAND
-# exits. ansible/playbooks/kubeconfig.yaml fills the entry. Nothing is printed.
+# exits. ansible/playbooks/kubeconfig.yaml fills the entry. Nothing is printed. For everyday
+# use, ~/.kube/homelab-prod.yaml with kube/pass-credential.sh needs no wrapper.
 set -euo pipefail
 umask 077
 

@@ -40,7 +40,8 @@ homelab-infra/
 ├── openbao/with-approle.sh          # runs one command with a short-lived AppRole token (Ansible, scripts)
 ├── openbao/kv-seed-random.sh        # writes a generated secret into KV once, unseen (RKE2 join token)
 ├── openbao/policies/                # the AppRole policies, applied by openbao-auth.sh
-├── kube/with-kubeconfig.sh          # runs one command with a cluster's kubeconfig from pass
+├── kube/pass-credential.sh          # kubectl exec credential plugin: the client certificate from pass
+├── kube/with-kubeconfig.sh          # runs one command with a cluster's whole kubeconfig from pass
 ├── tofu/tofu.sh                     # runs OpenTofu with the state passphrase and an AppRole token from pass
 ├── tofu/proxmox-token.sh            # tofu@pve, pool-scoped roles and ACLs, its API token into OpenBao KV
 ├── pki/pve-root-ca.crt              # the Proxmox cluster CA (public), trusted by the workstation
@@ -679,16 +680,18 @@ mise exec -- ansible-playbook ansible/playbooks/rke2-verify.yaml   # read-only; 
 
 ## Workstation access to homelab-prod
 
-`playbooks/kubeconfig.yaml` (role `kubeconfig`, Phase 1.12, [HOMELAB-99](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-99)) reads RKE2's admin kubeconfig from prod-cp-01 and stores it in `pass` as `homelab/kubeconfig/homelab-prod`. It never writes it to a file on the workstation or shows it. Then it reads the nodes through the helper and requires all four, Ready. Needs no OpenBao token; run it on the LAN or over Tailscale.
+`playbooks/kubeconfig.yaml` (role `kubeconfig`, Phase 1.12, [HOMELAB-99](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-99)) reads RKE2's admin kubeconfig from prod-cp-01 and stores it in `pass` as `homelab/kubeconfig/homelab-prod` (JSON), without showing it. It also writes `~/.kube/homelab-prod.yaml`, which holds no secret: the server, the cluster CA certificate, and a user whose credential comes from `kube/pass-credential.sh`. Then it reads the nodes both through that file and through the wrapper, and requires all four, Ready. Needs no OpenBao token; run it on the LAN or over Tailscale.
 
 ```sh
 mise exec -- ansible-playbook ansible/playbooks/kubeconfig.yaml
-mise exec -- kube/with-kubeconfig.sh homelab-prod -- kubectl --context homelab-prod get nodes
-mise exec -- kube/with-kubeconfig.sh homelab-prod -- k9s
+export KUBECONFIG=~/.kube/homelab-prod.yaml    # or let Kubie find it: kubie ctx homelab-prod
+kubectl get nodes
 ```
 
-- **The file.** One cluster, context and user, renamed from RKE2's `default` to `homelab-prod` (user `homelab-prod-admin`), with the server rewritten from `127.0.0.1` to `https://192.168.50.30:6443`. That address is on the API certificate. The play compares what it would store with what `pass` holds and writes only when they differ; reading the entry needs the gpg-agent pinentry.
-- **The helper.** `kube/with-kubeconfig.sh CLUSTER -- COMMAND` decrypts the entry into a 0600 file in a fresh 0700 temporary directory, sets `KUBECONFIG` for that command only, and deletes the directory when it exits. No kubeconfig is kept in `~/.kube`. `kubectl` is pinned in `mise.toml` to the cluster's minor release.
+- **Everyday use.** `~/.kube/homelab-prod.yaml` is an ordinary kubeconfig, so `kubectl`, `k9s` and Kubie (which reads `~/.kube/*.yaml`) work as usual. Its user is an [exec credential plugin](https://kubernetes.io/docs/reference/access-authn-authz/authentication/#client-go-credential-plugins): each `kubectl` run calls `kube/pass-credential.sh homelab-prod`, which pipes the client certificate and key from `pass` through `jq` to kubectl. They're never written to disk. gpg-agent caches the passphrase, so the pinentry prompt appears only when the cache is cold. The script refuses to write to a terminal.
+- **The plugin's path** is absolute, inside this checkout. After moving the repo, run the play again.
+- **The wrapper.** `kube/with-kubeconfig.sh CLUSTER -- COMMAND` puts the whole kubeconfig from `pass` in a 0600 file in a fresh 0700 temporary directory, sets `KUBECONFIG` for that command only, and deletes it on exit. It's for tools that don't run exec plugins.
+- **The stored file.** One cluster, context and user, renamed from RKE2's `default` to `homelab-prod` (user `homelab-prod-admin`), with the server rewritten from `127.0.0.1` to `https://192.168.50.30:6443`. That address is on the API certificate. The play writes `pass` only when the entry differs, so reruns change nothing.
 - **The credential.** It is the cluster-admin client certificate (`client-admin.crt`, `system:masters`), valid one year. The play prints its expiry and fails within 30 days of it. RKE2 renews it when `rke2-server` restarts within 120 days of expiry; run the play again afterwards. Revoking it means rotating the cluster's client CA; until SSO arrives (Tier 3), treat a leaked copy that way.
 - **Remotely.** Turn on **Use Tailscale subnets** and use the same commands: the tailnet routes `192.168.50.30/32` through ts-router-01 and allows only TCP 6443 there. See [Remote management](#remote-management-tailscale).
 
@@ -731,7 +734,7 @@ Phase 0.12 ([HOMELAB-67](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-67)).
 | `homelab/pki/root-ca-key` | Offline root CA private key (encrypted copy in the safe) | `pki/root-ca.sh` | Never. A new root means a new ceremony |
 | `homelab/vault/terraform-role-id`, `terraform-secret-id` | AppRole for OpenTofu | OpenTofu runs (Phase 1.1) | `openbao/openbao-auth.sh credentials terraform` |
 | `homelab/vault/ansible-role-id`, `ansible-secret-id` | AppRole for Ansible | Ansible runs (Phase 1.2) | `openbao/openbao-auth.sh credentials ansible` |
-| `homelab/kubeconfig/homelab-prod` | Admin kubeconfig for homelab-prod (Phase 1.12) | `kube/with-kubeconfig.sh` | `ansible/playbooks/kubeconfig.yaml` re-fetches it from prod-cp-01 |
+| `homelab/kubeconfig/homelab-prod` | Admin kubeconfig for homelab-prod, as JSON (Phase 1.12) | `kube/pass-credential.sh` (from `~/.kube/homelab-prod.yaml`), `kube/with-kubeconfig.sh` | `ansible/playbooks/kubeconfig.yaml` re-fetches it from prod-cp-01 |
 
 Tailscale enrollment keys aren't stored. They're single-use and passed as `TS_AUTHKEY` for one run.
 
