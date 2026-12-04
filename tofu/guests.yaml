@@ -7,7 +7,7 @@
 # Proxmox's own ipconfig can't be used: it renames the NIC to eth0, which fails on
 # Ubuntu 26.04's first boot and leaves the guest on DHCP (HOMELAB-25).
 #
-# Guest IDs: 130-139 storage, 201-209 homelab-prod, 900-999 scratch. Never 100, 102, 110,
+# Guest IDs: 130-139 storage, 140-149 agents, 201-209 homelab-prod, 900-999 scratch. Never 100, 102, 110,
 # 111 or 120-122 (Ansible-created; HOMELAB-86). MACs use Proxmox's OUI BC:24:11, then F0
 # and the guest ID's four hex digits, so they're unique and readable.
 
@@ -89,3 +89,20 @@ guests:
     memory_mb: 4096
     disk_gb: 20
     data_disks_gb: [1024]
+
+  # agents: the agent-harness dispatcher and its per-task Docker sandboxes (agent_harness
+  # role). On pve-07 (24 threads, 64 GiB) beside the future vLLM VM, which needs its RAM
+  # pinned for GPU passthrough: 64 - ~6 ARC - ~3 Proxmox - 20 here leaves ~35 GiB for it.
+  # VLAN 60 keeps model-written code off the platform and prod VLANs. 200G holds the
+  # worktrees, image and the shared Go/npm caches.
+  agents-01:
+    environment: agents
+    node: pve-07
+    vm_id: 140
+    mac: "BC:24:11:F0:00:8C"
+    vlan: 60
+    address: 192.168.60.40
+    cores: 8
+    memory_mb: 20480
+    disk_gb: 200
+    datastore: local-zfs

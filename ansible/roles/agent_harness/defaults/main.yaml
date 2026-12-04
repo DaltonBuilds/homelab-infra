@@ -1,0 +1,27 @@
+---
+# agent-harness dispatcher on agents-01 (github.com/DaltonBuilds/agent-harness, README:
+# "Run on a Linux host"). The harness repo supplies the unit and config
+# (deploy/host/); this role installs prerequisites, ships a git ref of it, builds the
+# sandbox image on the VM and installs the service.
+
+# The workstation's agent-harness checkout and the ref to deploy from it. Shipped with
+# `git archive`, so uncommitted changes never reach the VM.
+agent_harness_src: "{{ lookup('ansible.builtin.env', 'HOME') }}/build/agent-harness"
+agent_harness_ref: main
+
+# Install everything but leave the service stopped and disabled until cutover: the Mac
+# dispatcher must be stopped first (two dispatchers would race for the same issues).
+agent_harness_enabled: false
+
+# Opt-in: run harness.e2e_sandbox on the VM (real containers plus one LLM session, no
+# GitHub writes). Proves the sandbox on amd64 before the service takes real work.
+agent_harness_e2e: false
+
+agent_harness_image: agent-harness:dev
+
+# Secrets, supplied at execution time from the workstation's environment (never Git).
+# Empty means "keep what's on the VM"; the first run must set all three.
+agent_harness_openrouter_key: "{{ lookup('ansible.builtin.env', 'AGENT_HARNESS_OPENROUTER_KEY') }}"
+agent_harness_gh_app_id: "{{ lookup('ansible.builtin.env', 'AGENT_HARNESS_GH_APP_ID') }}"
+# The PEM itself (not base64).
+agent_harness_gh_app_key: "{{ lookup('ansible.builtin.env', 'AGENT_HARNESS_GH_APP_KEY') }}"

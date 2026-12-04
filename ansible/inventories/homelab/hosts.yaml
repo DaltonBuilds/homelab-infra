@@ -70,5 +70,10 @@ all:
           hosts:
             nfs-01:
               ansible_host: 192.168.40.51
+        # agent-harness dispatcher and its Docker sandboxes, on pve-07 (agent-harness.yaml).
+        agents:
+          hosts:
+            agents-01:
+              ansible_host: 192.168.60.40
       vars:
         ansible_user: dalton
