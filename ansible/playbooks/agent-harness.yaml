@@ -1,0 +1,26 @@
+---
+# agent-harness dispatcher on agents-01 (pve-07, VLAN 60). Run pve-guest-assets.yaml,
+# `tofu/tofu.sh agents apply` and vm-baseline.yaml first. Secrets come from the
+# workstation's environment on the first run (roles/agent_harness/defaults).
+#   install, stopped:  ansible-playbook ansible/playbooks/agent-harness.yaml
+#   prove the sandbox: ... -e agent_harness_e2e=true
+#   cutover (stop the Mac dispatcher first): ... -e agent_harness_enabled=true
+- name: Install the agent-harness dispatcher
+  hosts: agents
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Apply the role
+      ansible.builtin.import_role:
+        name: agent_harness
+
+    - name: Restart before verifying
+      ansible.builtin.meta: flush_handlers
+
+    # Check mode predicts changes it did not make, so post-change assertions would fail.
+    - name: Verify the dispatcher host
+      ansible.builtin.include_role:
+        name: agent_harness
+        tasks_from: verify
+      when: not ansible_check_mode

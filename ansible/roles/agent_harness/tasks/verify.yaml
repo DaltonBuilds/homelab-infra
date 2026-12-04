@@ -1,0 +1,53 @@
+---
+- name: Read the host's state
+  ansible.builtin.command: "{{ item.value }}"
+  loop: "{{ checks | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    checks:
+      docker: /usr/bin/systemctl is-active docker
+      gh: /usr/bin/gh --version
+      image: >-
+        /usr/bin/docker image inspect {{ agent_harness_image }}
+        --format {{ '{{' }}index .Config.Labels "agent-harness.commit"{{ '}}' }}
+      current: /usr/bin/readlink /opt/agent-harness/current
+      perms: /usr/bin/stat -c '%a %U' /etc/agent-harness/secrets.env /etc/agent-harness/gh-app-key.pem
+      enabled: /usr/bin/systemctl is-enabled agent-harness
+      active: /usr/bin/systemctl is-active agent-harness
+  register: agent_harness_state
+  changed_when: false
+  failed_when: false
+
+- name: Index the results
+  ansible.builtin.set_fact:
+    st: "{{ dict(agent_harness_state.results | map(attribute='item.key') | zip(agent_harness_state.results)) }}"
+
+- name: Check the installation
+  ansible.builtin.assert:
+    that:
+      - st.docker.stdout == 'active'
+      - st.gh.rc == 0
+      - st.image.stdout | trim == agent_harness_sha
+      - st.current.stdout | trim == agent_harness_dir
+      - st.perms.stdout_lines == ['600 root', '600 root']
+    fail_msg: agent-harness install differs on {{ inventory_hostname }}.
+
+- name: Check the service matches agent_harness_enabled
+  ansible.builtin.assert:
+    that: >-
+      (st.enabled.stdout == 'enabled' and st.active.stdout == 'active')
+      if agent_harness_enabled | bool else
+      (st.enabled.stdout != 'enabled' and st.active.stdout != 'active')
+    fail_msg: >-
+      agent-harness is {{ st.enabled.stdout }}/{{ st.active.stdout }} on
+      {{ inventory_hostname }}, expected {{ 'running' if agent_harness_enabled | bool else 'stopped' }}.
+
+- name: Wait for the dispatcher to come up
+  ansible.builtin.command: /usr/bin/journalctl -u agent-harness --since "-10min" --no-pager -o cat
+  register: agent_harness_journal
+  until: agent_harness_journal.stdout is search('dispatcher up')
+  retries: 12
+  delay: 10
+  changed_when: false
+  when: agent_harness_enabled | bool

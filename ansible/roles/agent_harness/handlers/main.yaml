@@ -1,0 +1,8 @@
+---
+# Only a running (enabled) service is restarted; before cutover it stays stopped.
+- name: Restart agent-harness
+  ansible.builtin.systemd_service:
+    name: agent-harness
+    state: restarted
+    daemon_reload: true
+  when: agent_harness_enabled | bool

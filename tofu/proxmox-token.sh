@@ -10,8 +10,9 @@
 #
 # Least privilege by pool. tofu@pve has VM rights only on /pool/tofu, and OpenTofu creates its
 # guests in that pool. Guests outside it (bgp-01/02, ts-router-01, ts-exit-01, vault-01..03)
-# are invisible to the token. Storage rights: allocate on local-lvm, read on local (the staged
-# cloud image is imported from local:import/). No Sys.Modify, no SSH, no root.
+# are invisible to the token. Storage rights: allocate on local-lvm and on pve-07's local-zfs
+# (agents-01), read on local (the staged cloud image is imported from local:import/).
+# No Sys.Modify, no SSH, no root.
 #
 # apply and rotate use root on a PVE node (SSH, as Ansible does) and the OpenBao root token.
 # Run them from a plain terminal. The token value goes from pveum on the node, through this
@@ -44,6 +45,7 @@ ROLE_READ_PRIVS="Datastore.Audit,Sys.Audit"
 # path role
 ACLS="/pool/$PVE_POOL $ROLE_VM
 /storage/local-lvm PVEDatastoreUser
+/storage/local-zfs PVEDatastoreUser
 /storage/local $ROLE_READ
 /nodes $ROLE_READ
 /sdn/zones/localnetwork/vmbr0 PVESDNUser"
@@ -212,6 +214,7 @@ check() {
     --arg vm "$ROLE_VM_PRIVS" --arg read "$ROLE_READ_PRIVS" --arg pool "/pool/$PVE_POOL" '{
       ($pool): ($vm | split(",") | sort),
       "/storage/local-lvm": ["Datastore.AllocateSpace", "Datastore.Audit"],
+      "/storage/local-zfs": ["Datastore.AllocateSpace", "Datastore.Audit"],
       "/storage/local": ($read | split(",") | sort),
       "/nodes": ($read | split(",") | sort),
       "/sdn/zones/localnetwork/vmbr0": ["SDN.Audit", "SDN.Use"]}')"

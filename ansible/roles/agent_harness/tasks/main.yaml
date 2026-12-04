@@ -1,0 +1,273 @@
+---
+# agent-harness dispatcher on agents-01. Never starts the service unless
+# agent_harness_enabled (cutover), never deletes the workdir.
+
+- name: Install Docker, git and the dispatcher's tools
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - docker-buildx
+      - git
+      - openssl
+      - python3
+      - ca-certificates
+    cache_valid_time: 3600
+
+- name: Add the GitHub CLI apt repository
+  ansible.builtin.deb822_repository:
+    name: github-cli
+    types: deb
+    uris: https://cli.github.com/packages
+    suites: stable
+    components: main
+    signed_by: https://cli.github.com/packages/githubcli-archive-keyring.gpg
+  register: agent_harness_gh_repo
+
+# First check-mode run: the repository isn't really added, so gh can't resolve.
+- name: Install gh
+  ansible.builtin.apt:
+    name: gh
+    update_cache: "{{ agent_harness_gh_repo is changed }}"
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Run Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Create the harness user
+  ansible.builtin.user:
+    name: harness
+    system: true
+    home: /var/lib/agent-harness
+    create_home: false
+    shell: /usr/sbin/nologin
+    groups: docker
+    append: true
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Create the harness state directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: harness
+    group: harness
+    mode: '0750'
+  loop:
+    - /var/lib/agent-harness
+    - /var/lib/agent-harness/work
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Create the config and code directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /etc/agent-harness, mode: '0700'}
+    - {path: /opt/agent-harness, mode: '0755'}
+
+# ---- code: one directory per commit, `current` points at the deployed one ----
+
+- name: Resolve the ref to deploy
+  ansible.builtin.command: git -C {{ agent_harness_src }} rev-parse --verify {{ agent_harness_ref }}^{commit}
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  check_mode: false
+  register: agent_harness_rev
+
+- name: Remember the commit
+  ansible.builtin.set_fact:
+    agent_harness_sha: "{{ agent_harness_rev.stdout | trim }}"
+    agent_harness_dir: /opt/agent-harness/{{ agent_harness_rev.stdout | trim }}
+
+- name: Look for this commit on the VM
+  ansible.builtin.stat:
+    path: "{{ agent_harness_dir }}/deploy/host/agent-harness.service"
+  register: agent_harness_present
+
+- name: Ship the commit
+  when: not agent_harness_present.stat.exists
+  block:
+    - name: Make a temporary archive path on the workstation
+      ansible.builtin.tempfile:
+        suffix: .tar.gz
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      register: agent_harness_tar
+
+    - name: Archive the commit (committed files only)
+      ansible.builtin.command: >-
+        git -C {{ agent_harness_src }} archive --format=tar.gz
+        -o {{ agent_harness_tar.path }} {{ agent_harness_sha }}
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+
+    - name: Create the commit's directory
+      ansible.builtin.file:
+        path: "{{ agent_harness_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Unpack the commit
+      ansible.builtin.unarchive:
+        src: "{{ agent_harness_tar.path }}"
+        dest: "{{ agent_harness_dir }}"
+        owner: root
+        group: root
+      ignore_errors: "{{ ansible_check_mode }}"
+
+  always:
+    - name: Remove the temporary archive
+      ansible.builtin.file:
+        path: "{{ agent_harness_tar.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      when: agent_harness_tar.path is defined
+
+- name: Point current at the commit
+  ansible.builtin.file:
+    src: "{{ agent_harness_dir }}"
+    dest: /opt/agent-harness/current
+    state: link
+    force: true
+  notify: Restart agent-harness
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# ---- the sandbox image, built here (amd64) and labeled with its commit ----
+
+- name: Read the image's commit label
+  ansible.builtin.command: >-
+    docker image inspect {{ agent_harness_image }}
+    --format {{ '{{' }}index .Config.Labels "agent-harness.commit"{{ '}}' }}
+  register: agent_harness_image_label
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Build the sandbox image (several minutes on a new commit)
+  ansible.builtin.command:
+    cmd: >-
+      docker build -f deploy/Dockerfile -t {{ agent_harness_image }}
+      --label agent-harness.commit={{ agent_harness_sha }} .
+    chdir: "{{ agent_harness_dir }}"
+  when: (agent_harness_image_label.stdout | default('') | trim) != agent_harness_sha
+  changed_when: true
+  notify: Restart agent-harness
+
+# ---- config, secrets and the unit ----
+
+- name: Install the dispatcher config
+  ansible.builtin.copy:
+    src: "{{ agent_harness_dir }}/deploy/host/dispatcher.env"
+    dest: /etc/agent-harness/dispatcher.env
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0600'
+  notify: Restart agent-harness
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Write the secrets env file
+  ansible.builtin.copy:
+    content: |
+      HOSTED_LLM_API_KEY={{ agent_harness_openrouter_key }}
+      HARNESS_GH_APP_ID={{ agent_harness_gh_app_id }}
+    dest: /etc/agent-harness/secrets.env
+    owner: root
+    group: root
+    mode: '0600'
+  when: agent_harness_openrouter_key | length > 0 and agent_harness_gh_app_id | length > 0
+  no_log: true
+  notify: Restart agent-harness
+
+- name: Write the GitHub App key
+  ansible.builtin.copy:
+    content: "{{ agent_harness_gh_app_key | trim }}\n"
+    dest: /etc/agent-harness/gh-app-key.pem
+    owner: root
+    group: root
+    mode: '0600'
+  when: agent_harness_gh_app_key | length > 0
+  no_log: true
+  notify: Restart agent-harness
+
+- name: Look for the secrets
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/agent-harness/secrets.env
+    - /etc/agent-harness/gh-app-key.pem
+  register: agent_harness_secrets
+
+- name: Require the secrets
+  ansible.builtin.assert:
+    that: agent_harness_secrets.results | map(attribute='stat.exists') | min
+    fail_msg: >-
+      Secrets missing on {{ inventory_hostname }}. On the first run export
+      AGENT_HARNESS_OPENROUTER_KEY, AGENT_HARNESS_GH_APP_ID and AGENT_HARNESS_GH_APP_KEY.
+  when: not ansible_check_mode
+
+- name: Install the unit
+  ansible.builtin.copy:
+    src: "{{ agent_harness_dir }}/deploy/host/agent-harness.service"
+    dest: /etc/systemd/system/agent-harness.service
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0644'
+  register: agent_harness_unit
+  notify: Restart agent-harness
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Enable or disable the service (agent_harness_enabled)
+  ansible.builtin.systemd_service:
+    name: agent-harness
+    daemon_reload: "{{ agent_harness_unit is changed }}"
+    enabled: "{{ agent_harness_enabled | bool }}"
+    state: "{{ 'started' if agent_harness_enabled | bool else 'stopped' }}"
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# ---- opt-in: prove the sandbox on this host (no GitHub writes) ----
+
+- name: Run the sandbox end-to-end check
+  when: agent_harness_e2e | bool and not ansible_check_mode
+  block:
+    - name: Refuse while the service runs (they share the workdir)
+      ansible.builtin.assert:
+        that: not agent_harness_enabled | bool
+        fail_msg: Run the e2e check with agent_harness_enabled=false (before cutover).
+
+    - name: Run harness.e2e_sandbox as the harness user
+      ansible.builtin.command: >-
+        systemd-run --wait --pipe --collect --quiet
+        -p User=harness -p Group=harness -p SupplementaryGroups=docker
+        -p WorkingDirectory=/opt/agent-harness/current/dispatcher
+        -p EnvironmentFile=/etc/agent-harness/dispatcher.env
+        -p EnvironmentFile=/etc/agent-harness/secrets.env
+        -E HOME=/var/lib/agent-harness
+        /usr/bin/python3 -m harness.e2e_sandbox
+      register: agent_harness_e2e_run
+      changed_when: false
+      failed_when: false
+
+    - name: Show the e2e result
+      ansible.builtin.debug:
+        msg: "{{ agent_harness_e2e_run.stdout_lines[-30:] }}"
+
+    - name: Require a passing e2e check
+      ansible.builtin.assert:
+        that: agent_harness_e2e_run.rc == 0
+        fail_msg: harness.e2e_sandbox failed on {{ inventory_hostname }} (output above).
