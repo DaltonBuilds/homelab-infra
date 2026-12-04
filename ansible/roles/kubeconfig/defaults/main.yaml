@@ -1,6 +1,7 @@
 ---
 # HOMELAB-99 (Phase 1.12): the homelab-prod admin kubeconfig, from the RKE2 server straight
-# into pass on the workstation. Never written to a file on the workstation, never shown.
+# into pass on the workstation (as JSON), never shown. The workstation file holds no secret:
+# its user runs kube/pass-credential.sh, which reads the key from pass on each kubectl run.
 
 # The server whose /etc/rancher/rke2/rke2.yaml is collected, and the URL clients use. By IP:
 # it's on the API certificate (rke2_tls_san) and has no DNS record yet.
@@ -10,6 +11,9 @@ kubeconfig_server: "https://{{ ansible_host }}:6443"
 kubeconfig_name: homelab-prod
 kubeconfig_user: homelab-prod-admin
 kubeconfig_pass_entry: "homelab/kubeconfig/{{ kubeconfig_name }}"
+kubeconfig_workstation_file: "{{ lookup('ansible.builtin.env', 'HOME') }}/.kube/{{ kubeconfig_name }}.yaml"
+# Absolute, because kubectl runs it from any directory. Moving the checkout means re-running.
+kubeconfig_credential_plugin: "{{ (playbook_dir ~ '/../../kube/pass-credential.sh') | realpath }}"
 
 # The admin client certificate rke2.yaml embeds. RKE2 renews it on a server restart within
 # 120 days of expiry; re-run kubeconfig.yaml after that, or kubectl stops authenticating.
