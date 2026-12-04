@@ -7,6 +7,8 @@ ansible-core = { version = "2.21.4", uvx_args = "--with paramiko==5.1.0 --with h
 openbao = "2.6.5"
 # HOMELAB-77: OpenTofu for guest provisioning; tofu/environments/_shared/versions.tf pins ~> 1.13.0.
 opentofu = "1.13.10"
+# HOMELAB-99: the cluster's minor release (rke2_version v1.36.6); kube/with-kubeconfig.sh runs it.
+kubectl = "1.36.7"
 shellcheck = "0.11.0"
 # Keep yamllint on the same release as .pre-commit-config.yaml.
 pre-commit = "4.6.2"
@@ -21,7 +23,7 @@ VAULT_CACERT = "{{config_root}}/pki/homelab-root-ca.crt"
 description = "Require a YAML document start marker; check shell scripts; check OpenTofu formatting"
 run = [
   "yamllint .",
-  "shellcheck gcp/*.sh pki/*.sh openbao/*.sh tofu/*.sh",
+  "shellcheck gcp/*.sh pki/*.sh openbao/*.sh tofu/*.sh kube/*.sh",
   "tofu fmt -check -recursive tofu",
 ]
 

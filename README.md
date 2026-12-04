@@ -8,7 +8,7 @@ Current scope is the Proxmox host baseline ([ADR-013](https://github.com/DaltonB
 
 ```text
 homelab-infra/
-├── mise.toml                        # pinned ansible-core, openbao CLI, shellcheck, yamllint, pre-commit
+├── mise.toml                        # pinned ansible-core, openbao CLI, kubectl, shellcheck, yamllint, pre-commit
 ├── .yamllint.yaml                   # YAML document-start rule
 ├── .pre-commit-config.yaml
 ├── docs/ansible-structure.md        # diagram of how playbooks, roles and inventory connect
@@ -28,6 +28,7 @@ homelab-infra/
 │       ├── vault_vm/                # OpenBao VMs vault-01/02/03: create, check, bootstrap
 │       ├── vault_baseline/          # OpenBao VM hardening, firewall, pinned package, openbao.hcl and TLS
 │       ├── rke2/                    # homelab-prod: pinned RKE2 server/agents, CIS profile, Cilium values
+│       ├── kubeconfig/              # homelab-prod admin kubeconfig from prod-cp-01 into pass
 │       └── snapshots/               # OpenBao Raft and RKE2 etcd snapshots to nfs-01, and their checks
 ├── gcp/vault-kms.sh                 # GCP KMS key + service account for OpenBao auto-unseal
 ├── pki/root-ca.sh                   # offline root CA ceremony: create, sign the intermediate, safe copy
@@ -39,6 +40,7 @@ homelab-infra/
 ├── openbao/with-approle.sh          # runs one command with a short-lived AppRole token (Ansible, scripts)
 ├── openbao/kv-seed-random.sh        # writes a generated secret into KV once, unseen (RKE2 join token)
 ├── openbao/policies/                # the AppRole policies, applied by openbao-auth.sh
+├── kube/with-kubeconfig.sh          # runs one command with a cluster's kubeconfig from pass
 ├── tofu/tofu.sh                     # runs OpenTofu with the state passphrase and an AppRole token from pass
 ├── tofu/proxmox-token.sh            # tofu@pve, pool-scoped roles and ACLs, its API token into OpenBao KV
 ├── pki/pve-root-ca.crt              # the Proxmox cluster CA (public), trusted by the workstation
@@ -51,7 +53,7 @@ homelab-infra/
 
 From the repo root, `mise install` installs the pinned Ansible CLI. `mise.toml` points `ANSIBLE_CONFIG` at `ansible/ansible.cfg`. Galaxy collections install under `ansible/collections/`, which Git ignores: run `mise exec -- ansible-galaxy collection install -r ansible/requirements.yml`. Only `vyos_router` (vyos.vyos, netcommon), `vault_baseline` (community.general `ufw` and `timezone`) and OpenBao lookups (community.hashi_vault) use them; the other roles use only `ansible.builtin`. Shared values live in `inventories/homelab/group_vars/pve.yaml`; per-host differences live in `host_vars/`. See [Ansible structure](docs/ansible-structure.md) for a diagram of how the pieces connect.
 
-`mise run lint` checks that every YAML file starts with `---` and runs shellcheck on `gcp/*.sh`, `pki/*.sh` and `openbao/*.sh`. Install the same check as a Git hook with `mise exec -- pre-commit install`.
+`mise run lint` checks that every YAML file starts with `---` and runs shellcheck on `gcp/*.sh`, `pki/*.sh`, `openbao/*.sh`, `tofu/*.sh` and `kube/*.sh`, and checks OpenTofu formatting. Install the same check as a Git hook with `mise exec -- pre-commit install`.
 
 Every host must have a verified SSH host key in `~/.ssh/known_hosts`. If a reinstalled host's key changed, compare the fingerprint shown by `ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub` at its local console before replacing the old entry.
 
@@ -168,11 +170,11 @@ For rollback, restore the current run's backed-up files (or remove dedicated fil
 
 ## Remote management (Tailscale)
 
-Managed Tailscale (free Personal plan) gives the administrator TCP 8006 and 22 on the seven PVE management addresses, and TCP 22 on the two VyOS routers, from outside the LAN ([HOMELAB-39](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-39), [HOMELAB-17](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-17)). Placement is decided in [HOMELAB-37](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-37): `ts-router-01`, an unprivileged LXC (guest 110, 1 core, 256 MB, 4 GB) on pve-03 at `192.168.40.13`. Tailscale supplies network access only; Proxmox authentication, Proxmox MFA and SSH keys still apply.
+Managed Tailscale (free Personal plan) gives the administrator TCP 8006 and 22 on the seven PVE management addresses, TCP 22 on the two VyOS routers, and TCP 6443 on the homelab-prod API from outside the LAN ([HOMELAB-39](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-39), [HOMELAB-17](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-17), [HOMELAB-99](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-99)). Placement is decided in [HOMELAB-37](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-37): `ts-router-01`, an unprivileged LXC (guest 110, 1 core, 256 MB, 4 GB) on pve-03 at `192.168.40.13`. Tailscale supplies network access only; Proxmox authentication, Proxmox MFA and SSH keys still apply.
 
 ### Policy
 
-`tailscale/policy.hujson` is the entire tailnet policy. It grants the administrator login 8006 and 22 on the seven hosts and 22 on `bgp-01`/`bgp-02` (`.10`/`.11`), auto-approves exactly those nine `/32` routes from `tag:pve-mgmt-router`, never routes the VRRP VIP `.12`, and has no default allow-all rule, so traffic between other tailnet devices is denied. Its `tests` block checks allowed and denied destinations on every save; a failing test rejects the policy.
+`tailscale/policy.hujson` is the entire tailnet policy. It grants the administrator login 8006 and 22 on the seven hosts, 22 on `bgp-01`/`bgp-02` (`.10`/`.11`) and 6443 on `prod-api` (`192.168.50.30`, prod-cp-01), auto-approves exactly those ten `/32` routes from `tag:pve-mgmt-router`, never routes the VRRP VIP `.12`, and has no default allow-all rule, so traffic between other tailnet devices is denied. Its `tests` block checks allowed and denied destinations on every save; a failing test rejects the policy.
 
 The repository is public, so the policy says `ADMIN_LOGIN` where the administrator login belongs. Policy tests need a real login; `autogroup:owner` is rejected in tests.
 
@@ -191,7 +193,7 @@ mise exec -- ansible-playbook ansible/playbooks/ts-router-verify.yaml
 
 The first play runs on pve-03. It refuses a guest ID used by anything else and an address that already answers, downloads the Debian 13 template, creates the container with `/dev/net/tun` passed through and the administrator public key for root, installs Python, and adds the container's host key to `~/.ssh/known_hosts`. That key is read over the verified SSH session to pve-03. On later runs it only checks that the container still matches inventory; it never changes or deletes it. Check mode stops after the first play until the container exists. When OpenTofu provisioning arrives, import guest 110 instead of recreating it; this guest is Tier 0 bootstrap infrastructure and must not depend on OpenBao or OpenTofu.
 
-The second play installs Tailscale from its stable repository (`present`, not `latest`), enables IPv4 forwarding inside the container only, and enrolls the router once with tag `tag:pve-mgmt-router`, the PVE and VyOS routes from inventory, SNAT on, Tailscale DNS, route acceptance and Tailscale SSH off. Later runs correct the advertised routes with `tailscale set` without a key. Verification requires a running tagged router serving exactly the approved routes, forwarding on, 8006/22 reachable on every host and 22 on every VyOS router from the container.
+The second play installs Tailscale from its stable repository (`present`, not `latest`), enables IPv4 forwarding inside the container only, and enrolls the router once with tag `tag:pve-mgmt-router`, the PVE, VyOS and Kubernetes API routes from inventory (`ts_router_k8s_api_hosts`), SNAT on, Tailscale DNS, route acceptance and Tailscale SSH off. Later runs correct the advertised routes with `tailscale set` without a key. Verification requires a running tagged router serving exactly the approved routes, forwarding on, 8006/22 reachable on every host, 22 on every VyOS router and 6443 on every routed API from the container. The tag's name predates the API route; it is the one route carrier for lab management, and in 2.1 the LoadBalancer pool joins it.
 
 **Adding a route.** Merge the policy change first so the workflow applies the new auto-approval, then run `ts-router.yaml`. In the other order the router advertises a route the policy does not approve, and verification fails until the policy lands.
 
@@ -201,7 +203,7 @@ The second play installs Tailscale from its stable repository (`present`, not `l
 
 **Revocation and re-enrollment.** Remove the device in the admin console, which stops access immediately. On the router run `tailscale logout`, then rerun the playbook with a new `TS_AUTHKEY`. Revoke a lost client the same way. Test this with a temporary client before relying on it.
 
-**Network path.** With SNAT on, PVE hosts see connections from `192.168.40.13`, so replies return without any UniFi route and PVE logs show the router address, not the tailnet client. PVE host firewalls (if enabled) must allow 8006/22 from `.13`, and the VyOS routers see SSH from `.13` the same way. UniFi needs no port forward and no inbound rule; the router only makes outbound connections. Clients must accept subnet routes: turn on **Use Tailscale subnets** in the macOS app (it was off on the workstation) or run `tailscale set --accept-routes=true`. While accepted, the client sends PVE traffic through the router even on the LAN, so PVE sees `.13` there too, and with the router down the client may black-hole those nine addresses. For LAN or outage management, turn subnet use off or quit Tailscale first. Host names under `homelab.internal` resolve only through UniFi DNS on the LAN, and the policy does not route DNS, so remote clients keep the seven `pve-0N.homelab.internal` names in `/etc/hosts`; this also keeps management independent of lab DNS.
+**Network path.** With SNAT on, PVE hosts and the Kubernetes API see connections from `192.168.40.13`, so replies return without any UniFi route and PVE logs show the router address, not the tailnet client. PVE host firewalls (if enabled) must allow 8006/22 from `.13`, and the VyOS routers see SSH from `.13` the same way. UniFi's inter-VLAN policy must let `.13` reach `192.168.50.30:6443` (it did on 2026-12-03); the API's audit log shows `.13` for remote kubectl. UniFi needs no port forward and no inbound rule; the router only makes outbound connections. Clients must accept subnet routes: turn on **Use Tailscale subnets** in the macOS app (it was off on the workstation) or run `tailscale set --accept-routes=true`. While accepted, the client sends PVE traffic through the router even on the LAN, so PVE sees `.13` there too, and with the router down the client may black-hole those nine addresses. For LAN or outage management, turn subnet use off or quit Tailscale first. Host names under `homelab.internal` resolve only through UniFi DNS on the LAN, and the policy does not route DNS, so remote clients keep the seven `pve-0N.homelab.internal` names in `/etc/hosts`; this also keeps management independent of lab DNS.
 
 **Failure and fallback.** If pve-03 or the container is down, remote access is down; vault-03 also lives on pve-03 but OpenBao keeps quorum. Manage from the LAN (VLAN 10 workstation to each host's UI/SSH) or the local console, then start the container with `pct start 110` on pve-03 or recreate it from this playbook. A VPN cannot start a powered-off host or repair a broken host network.
 
@@ -675,6 +677,21 @@ mise exec -- ansible-playbook ansible/playbooks/rke2-verify.yaml   # read-only; 
 - **etcd snapshots.** RKE2's default, set explicitly: `0 */12 * * *`, five kept, in `/var/lib/rancher/rke2/server/db/snapshots`. Copied to nfs-01 hourly: see [Snapshots to nfs-01](#snapshots-to-nfs-01).
 - **The API by name.** `prod-cp-01.homelab.internal` has no DNS record yet; agents and Cilium use the IP. The names in `rke2_tls_san` are already on the certificate.
 
+## Workstation access to homelab-prod
+
+`playbooks/kubeconfig.yaml` (role `kubeconfig`, Phase 1.12, [HOMELAB-99](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-99)) reads RKE2's admin kubeconfig from prod-cp-01 and stores it in `pass` as `homelab/kubeconfig/homelab-prod`. It never writes it to a file on the workstation or shows it. Then it reads the nodes through the helper and requires all four, Ready. Needs no OpenBao token; run it on the LAN or over Tailscale.
+
+```sh
+mise exec -- ansible-playbook ansible/playbooks/kubeconfig.yaml
+mise exec -- kube/with-kubeconfig.sh homelab-prod -- kubectl --context homelab-prod get nodes
+mise exec -- kube/with-kubeconfig.sh homelab-prod -- k9s
+```
+
+- **The file.** One cluster, context and user, renamed from RKE2's `default` to `homelab-prod` (user `homelab-prod-admin`), with the server rewritten from `127.0.0.1` to `https://192.168.50.30:6443`. That address is on the API certificate. The play compares what it would store with what `pass` holds and writes only when they differ; reading the entry needs the gpg-agent pinentry.
+- **The helper.** `kube/with-kubeconfig.sh CLUSTER -- COMMAND` decrypts the entry into a 0600 file in a fresh 0700 temporary directory, sets `KUBECONFIG` for that command only, and deletes the directory when it exits. No kubeconfig is kept in `~/.kube`. `kubectl` is pinned in `mise.toml` to the cluster's minor release.
+- **The credential.** It is the cluster-admin client certificate (`client-admin.crt`, `system:masters`), valid one year. The play prints its expiry and fails within 30 days of it. RKE2 renews it when `rke2-server` restarts within 120 days of expiry; run the play again afterwards. Revoking it means rotating the cluster's client CA; until SSO arrives (Tier 3), treat a leaked copy that way.
+- **Remotely.** Turn on **Use Tailscale subnets** and use the same commands: the tailnet routes `192.168.50.30/32` through ts-router-01 and allows only TCP 6443 there. See [Remote management](#remote-management-tailscale).
+
 ## Snapshots to nfs-01
 
 `playbooks/snapshots.yaml` (role `snapshots`, Phase 1.11 fast-path slice, [HOMELAB-95](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-95)) puts OpenBao Raft snapshots and homelab-prod's etcd snapshots on nfs-01, off their own VMs. Restore runbooks: [OpenBao](https://github.com/DaltonBuilds/homelab-odyssey/blob/main/docs/build/openbao-raft-restore.md), [etcd](https://github.com/DaltonBuilds/homelab-odyssey/blob/main/docs/build/rke2-etcd-restore.md). Garage and the off-site AWS copy are deferred. nfs-01 runs on pve-01, so this covers losing a VM or a disk, not losing pve-01.
@@ -714,7 +731,7 @@ Phase 0.12 ([HOMELAB-67](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-67)).
 | `homelab/pki/root-ca-key` | Offline root CA private key (encrypted copy in the safe) | `pki/root-ca.sh` | Never. A new root means a new ceremony |
 | `homelab/vault/terraform-role-id`, `terraform-secret-id` | AppRole for OpenTofu | OpenTofu runs (Phase 1.1) | `openbao/openbao-auth.sh credentials terraform` |
 | `homelab/vault/ansible-role-id`, `ansible-secret-id` | AppRole for Ansible | Ansible runs (Phase 1.2) | `openbao/openbao-auth.sh credentials ansible` |
-| `homelab/kubeconfig/homelab-prod` | Admin kubeconfig (reserved; filled in Phase 1.12) | kubectl helper | Re-fetch from the control plane |
+| `homelab/kubeconfig/homelab-prod` | Admin kubeconfig for homelab-prod (Phase 1.12) | `kube/with-kubeconfig.sh` | `ansible/playbooks/kubeconfig.yaml` re-fetches it from prod-cp-01 |
 
 Tailscale enrollment keys aren't stored. They're single-use and passed as `TS_AUTHKEY` for one run.
 

@@ -1,0 +1,87 @@
+---
+- name: Read the server's admin kubeconfig
+  ansible.builtin.slurp:
+    src: "{{ kubeconfig_source }}"
+  register: kubeconfig_raw
+  become: true
+  no_log: true
+
+# RKE2 writes one cluster, one user and one context, all "default", with the server at
+# 127.0.0.1. Keep only the CA and the client credential; everything else is ours.
+- name: Build the workstation kubeconfig
+  ansible.builtin.set_fact:
+    kubeconfig_new:
+      apiVersion: v1
+      kind: Config
+      clusters:
+        - name: "{{ kubeconfig_name }}"
+          cluster:
+            certificate-authority-data: "{{ (src.clusters | first).cluster['certificate-authority-data'] }}"
+            server: "{{ kubeconfig_server }}"
+      users:
+        - name: "{{ kubeconfig_user }}"
+          user: "{{ (src.users | first).user }}"
+      contexts:
+        - name: "{{ kubeconfig_name }}"
+          context:
+            cluster: "{{ kubeconfig_name }}"
+            user: "{{ kubeconfig_user }}"
+      current-context: "{{ kubeconfig_name }}"
+      preferences: {}
+    kubeconfig_shape_ok: >-
+      {{ src.clusters | length == 1 and src.users | length == 1 and src.contexts | length == 1
+         and 'certificate-authority-data' in (src.clusters | first).cluster
+         and 'client-certificate-data' in (src.users | first).user
+         and 'client-key-data' in (src.users | first).user }}
+  vars:
+    src: "{{ kubeconfig_raw.content | b64decode | from_yaml }}"
+  no_log: true
+
+- name: Require one cluster, user and context with embedded certificates
+  ansible.builtin.assert:
+    that: kubeconfig_shape_ok | bool
+    fail_msg: "{{ kubeconfig_source }} isn't the single-cluster file RKE2 writes; check it on the server."
+    quiet: true
+
+- name: Read the admin client certificate's expiry
+  ansible.builtin.command: /usr/bin/openssl x509 -noout -enddate -checkend {{ kubeconfig_min_days_left * 86400 }} -in {{ kubeconfig_client_cert }}
+  register: kubeconfig_cert_end
+  become: true
+  changed_when: false
+  failed_when: kubeconfig_cert_end.rc not in [0, 1]
+  check_mode: false
+
+- name: Report the admin client certificate's expiry
+  ansible.builtin.debug:
+    msg: "Admin client certificate {{ kubeconfig_cert_end.stdout | trim }}"
+
+- name: Require at least {{ kubeconfig_min_days_left }} days left on the admin certificate
+  ansible.builtin.assert:
+    that: kubeconfig_cert_end.rc == 0
+    fail_msg: >-
+      The admin client certificate expires within {{ kubeconfig_min_days_left }} days. Restart
+      rke2-server on {{ inventory_hostname }} in a maintenance window (RKE2 renews it then)
+      and run this playbook again.
+    quiet: true
+
+# pass needs a working pinentry (see the README's GCP KMS section). rc 1: no entry yet.
+- name: Read the stored kubeconfig
+  ansible.builtin.command:
+    argv: [pass, show, "{{ kubeconfig_pass_entry }}"]
+  register: kubeconfig_stored
+  delegate_to: localhost
+  changed_when: false
+  failed_when: kubeconfig_stored.rc not in [0, 1]
+  check_mode: false
+  no_log: true
+
+# Compared as data, so key order and formatting don't count as a change. The wide line
+# keeps each base64 value on one line.
+- name: Store the kubeconfig in pass
+  ansible.builtin.command:
+    argv: [pass, insert, --multiline, --force, "{{ kubeconfig_pass_entry }}"]
+    stdin: "{{ kubeconfig_new | to_nice_yaml(indent=2, width=100000) }}"
+  delegate_to: localhost
+  when: kubeconfig_stored.rc != 0 or (kubeconfig_stored.stdout | from_yaml) != kubeconfig_new
+  changed_when: true
+  no_log: true

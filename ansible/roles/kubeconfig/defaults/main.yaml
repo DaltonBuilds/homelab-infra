@@ -1,0 +1,17 @@
+---
+# HOMELAB-99 (Phase 1.12): the homelab-prod admin kubeconfig, from the RKE2 server straight
+# into pass on the workstation. Never written to a file on the workstation, never shown.
+
+# The server whose /etc/rancher/rke2/rke2.yaml is collected, and the URL clients use. By IP:
+# it's on the API certificate (rke2_tls_san) and has no DNS record yet.
+kubeconfig_source: /etc/rancher/rke2/rke2.yaml
+kubeconfig_server: "https://{{ ansible_host }}:6443"
+# Cluster, context and user names. RKE2 calls all three "default".
+kubeconfig_name: homelab-prod
+kubeconfig_user: homelab-prod-admin
+kubeconfig_pass_entry: "homelab/kubeconfig/{{ kubeconfig_name }}"
+
+# The admin client certificate rke2.yaml embeds. RKE2 renews it on a server restart within
+# 120 days of expiry; re-run kubeconfig.yaml after that, or kubectl stops authenticating.
+kubeconfig_client_cert: /var/lib/rancher/rke2/server/tls/client-admin.crt
+kubeconfig_min_days_left: 30
