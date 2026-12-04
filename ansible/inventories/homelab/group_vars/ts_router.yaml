@@ -29,6 +29,10 @@ ts_router_domain: homelab.internal
 ts_router_admin_ssh_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICJhM8FK0OMcpiXpTPgry8BkoxlNSx6VrVuQKIyJYyVA homelab-admin"
 
 ts_router_tag: tag:pve-mgmt-router
-# Only the seven PVE management addresses and the two VyOS router addresses, derived
-# from inventory. Never the VRRP VIP: it moves between routers and carries no management.
-ts_router_routes: "{{ (groups['pve'] + groups['vyos']) | map('extract', hostvars, 'ansible_host') | map('regex_replace', '$', '/32') | sort }}"
+# HOMELAB-99: the Kubernetes API servers this router also carries (6443 only, by policy).
+ts_router_k8s_api_hosts:
+  - prod-cp-01
+# The seven PVE management addresses, the two VyOS router addresses and the homelab-prod
+# API, derived from inventory. Never the VRRP VIP: it moves between routers and carries
+# no management.
+ts_router_routes: "{{ (groups['pve'] + groups['vyos'] + ts_router_k8s_api_hosts) | map('extract', hostvars, 'ansible_host') | map('regex_replace', '$', '/32') | sort }}"

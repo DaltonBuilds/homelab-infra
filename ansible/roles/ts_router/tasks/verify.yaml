@@ -67,6 +67,13 @@
   loop: "{{ groups['vyos'] | default([]) | map('extract', hostvars, 'ansible_host') | list }}"
   when: ts_router_routes | length > 0
 
+- name: Require the LAN leg to reach every routed Kubernetes API
+  ansible.builtin.wait_for:
+    host: "{{ hostvars[item].ansible_host }}"
+    port: 6443
+    timeout: 5
+  loop: "{{ ts_router_k8s_api_hosts }}"
+
 # Tagged nodes have key expiry disabled by default; a date here means it was re-enabled.
 - name: Report node key expiry
   ansible.builtin.debug:
