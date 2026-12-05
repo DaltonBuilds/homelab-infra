@@ -73,7 +73,8 @@
       - st.sysctl.stdout is search('(?m)^net\.bridge\.bridge-nf-call-ip6tables = 1$')
       - st.sysctl.stdout is search('(?m)^fs\.inotify\.max_user_instances = 8192$')
       - st.sysctl.stdout is search('(?m)^fs\.inotify\.max_user_watches = 524288$')
-      - st.cilium_override.stdout is search('(?m)^net\.ipv4\.conf\.lxc\*\.rp_filter = 0$')
+      # Ours, or Cilium's rewrite of it, which prefixes "-" (ignore errors when applying).
+      - st.cilium_override.stdout is search('(?m)^-?net\.ipv4\.conf\.lxc\*\.rp_filter = 0$')
       - st.nfs_client.stdout == 'install ok installed'
     fail_msg: Kernel modules or sysctls for RKE2/Cilium differ on {{ inventory_hostname }}.
   vars:
