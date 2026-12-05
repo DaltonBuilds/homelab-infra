@@ -103,6 +103,8 @@ guests:
     vlan: 60
     address: 192.168.60.40
     cores: 8
+    # The web toolchain's native linter dies with SIGILL on the v2 baseline (no AVX2).
+    cpu_type: x86-64-v3
     memory_mb: 20480
     disk_gb: 200
     datastore: local-zfs

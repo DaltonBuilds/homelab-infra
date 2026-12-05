@@ -22,6 +22,7 @@ module "guest" {
   # VLAN 40 is native on the host ports: untagged.
   vlan          = each.value.vlan == 40 ? null : each.value.vlan
   cores         = each.value.cores
+  cpu_type      = try(each.value.cpu_type, "x86-64-v2-AES")
   memory_mb     = each.value.memory_mb
   disk_gb       = each.value.disk_gb
   data_disks_gb = try(each.value.data_disks_gb, [])

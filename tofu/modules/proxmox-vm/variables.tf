@@ -41,6 +41,12 @@ variable "cores" {
   type = number
 }
 
+variable "cpu_type" {
+  description = "QEMU CPU model. The default is the portable baseline; a guest that runs native toolchains needing AVX2 can ask for x86-64-v3."
+  type        = string
+  default     = "x86-64-v2-AES"
+}
+
 variable "memory_mb" {
   description = "Fixed memory: no ballooning."
   type        = number

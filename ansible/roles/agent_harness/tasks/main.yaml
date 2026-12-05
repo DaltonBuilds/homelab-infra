@@ -148,11 +148,10 @@
 
 # ---- the sandbox image, built here (amd64) and labeled with its commit ----
 
+# JSON, not --format: Ansible would template a Go template's braces.
 - name: Read the image's commit label
-  ansible.builtin.command: >-
-    docker image inspect {{ agent_harness_image }}
-    --format {{ '{{' }}index .Config.Labels "agent-harness.commit"{{ '}}' }}
-  register: agent_harness_image_label
+  ansible.builtin.command: docker image inspect {{ agent_harness_image }}
+  register: agent_harness_image_info
   changed_when: false
   failed_when: false
   check_mode: false
@@ -163,7 +162,9 @@
       docker build -f deploy/Dockerfile -t {{ agent_harness_image }}
       --label agent-harness.commit={{ agent_harness_sha }} .
     chdir: "{{ agent_harness_dir }}"
-  when: (agent_harness_image_label.stdout | default('') | trim) != agent_harness_sha
+  when: >-
+    agent_harness_image_info.rc != 0 or
+    ((agent_harness_image_info.stdout | from_json)[0].Config.Labels | default({}, true)).get('agent-harness.commit') != agent_harness_sha
   changed_when: true
   notify: Restart agent-harness
 
@@ -251,13 +252,17 @@
         fail_msg: Run the e2e check with agent_harness_enabled=false (before cutover).
 
     - name: Run harness.e2e_sandbox as the harness user
+      # Same identity as the service: env files plus the App key as a credential
+      # (the clone needs it; big-mvp is private). The unit name fixes the path.
       ansible.builtin.command: >-
-        systemd-run --wait --pipe --collect --quiet
+        systemd-run --unit=agent-harness-e2e --wait --pipe --collect --quiet
         -p User=harness -p Group=harness -p SupplementaryGroups=docker
         -p WorkingDirectory=/opt/agent-harness/current/dispatcher
         -p EnvironmentFile=/etc/agent-harness/dispatcher.env
         -p EnvironmentFile=/etc/agent-harness/secrets.env
+        -p LoadCredential=gh-app-key:/etc/agent-harness/gh-app-key.pem
         -E HOME=/var/lib/agent-harness
+        -E HARNESS_GH_APP_KEY_FILE=/run/credentials/agent-harness-e2e.service/gh-app-key
         /usr/bin/python3 -m harness.e2e_sandbox
       register: agent_harness_e2e_run
       changed_when: false
@@ -265,7 +270,7 @@
 
     - name: Show the e2e result
       ansible.builtin.debug:
-        msg: "{{ agent_harness_e2e_run.stdout_lines[-30:] }}"
+        msg: "{{ (agent_harness_e2e_run.stdout_lines + agent_harness_e2e_run.stderr_lines)[-40:] }}"
 
     - name: Require a passing e2e check
       ansible.builtin.assert:
