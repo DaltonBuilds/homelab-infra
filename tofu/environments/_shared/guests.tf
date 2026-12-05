@@ -44,7 +44,10 @@ output "guests" {
       vm_id   = m.vm_id
       node    = m.node
       address = local.guests[name].address
-      agent   = m.ipv4_addresses
+      # Whether the guest agent reports the configured address. Not the agent's full list:
+      # on Kubernetes nodes it includes Cilium's pod-CIDR interfaces, which change whenever
+      # a node restarts, so plans never came out clean (HOMELAB-100).
+      agent_has_address = contains(flatten(m.ipv4_addresses), local.guests[name].address)
     }
   }
 }
