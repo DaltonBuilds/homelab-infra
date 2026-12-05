@@ -38,15 +38,18 @@
 
 # systemd's 50-default.conf sets rp_filter on every new interface, which drops traffic on
 # Cilium's lxc* devices. Cilium's system requirements ask for this override, sorted last.
-- name: Exempt Cilium's interfaces from reverse-path filtering
+# Only before Cilium runs: its agent then rewrites this file with its own, fuller version
+# (lxc* and cilium_* with "-" prefixes, and all.rp_filter = 0). Never overwrite that.
+- name: Exempt Cilium's interfaces from reverse-path filtering until Cilium owns the file
   ansible.builtin.copy:
     content: |
-      # Managed by homelab-infra vm_baseline (HOMELAB-88).
+      # Written by homelab-infra vm_baseline (HOMELAB-88) until Cilium replaces it.
       net.ipv4.conf.lxc*.rp_filter = 0
     dest: /etc/sysctl.d/99-zzz-override_cilium.conf
     owner: root
     group: root
     mode: '0644'
+    force: false
   notify: Apply sysctl settings
 
 # The NFS client: nfs-verify.yaml's test mount, and Kubernetes' in-tree nfs volumes.
