@@ -38,7 +38,7 @@
       - vyos_router_verify_vrrp[1] | int == vyos_router_vrrp.vrid
       - vyos_router_verify_vrrp[3] | int == vyos_router_vrrp_priority
       - (vyos_router_verify_routes['0.0.0.0/0'] | selectattr('selected', 'defined') | map(attribute='nexthops') | flatten | map(attribute='ip') | list) == [vyos_router_gateway]
-      - vyos_router_lb_prefixes is subset(vyos_router_verify_routes.keys() | list)
+      - vyos_router_retired_static_routes | intersect(vyos_router_verify_routes.keys() | list) | length == 0
       - vyos_router_verify_out[5] | length > 0
     fail_msg: >-
       {{ inventory_hostname }} drifted from inventory. VRRP: {{ vyos_router_verify_vrrp }},
