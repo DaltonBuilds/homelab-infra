@@ -4,8 +4,8 @@ set system name-server '{{ server }}'
 {% endfor %}
 set interfaces ethernet eth0 address '{{ vyos_router_address }}'
 set protocols static route 0.0.0.0/0 next-hop '{{ vyos_router_gateway }}'
-{% for prefix in vyos_router_lb_prefixes %}
-set protocols static route {{ prefix }} blackhole distance '254'
+{% for prefix in vyos_router_retired_static_routes %}
+delete protocols static route {{ prefix }}
 {% endfor %}
 set high-availability vrrp group {{ vyos_router_vrrp.name }} interface '{{ vyos_router_vrrp.interface }}'
 set high-availability vrrp group {{ vyos_router_vrrp.name }} vrid '{{ vyos_router_vrrp.vrid }}'

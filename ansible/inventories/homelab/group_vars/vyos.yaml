@@ -32,10 +32,11 @@ vyos_router_peer_groups:
   - name: homelab-dev
     remote_as: 65002
 
-# LoadBalancer blocks UniFi routes to the VIP. Until BGP learns them, a blackhole stops
-# that traffic looping between VyOS's default route and UniFi. Distance 254 loses to
-# any BGP route.
-vyos_router_lb_prefixes:
+# Retired 2026-12-06 (HOMELAB-42): these were blackholes for the LoadBalancer /28s UniFi
+# routed to the VIP. homelab-prod's Cilium now peers with UniFi directly, and UniFi's
+# static routes to the VIP are gone, so nothing sends these blocks here. The role deletes
+# them where present and verify requires them gone.
+vyos_router_retired_static_routes:
   - 192.168.40.240/28
   - 192.168.50.240/28
   - 192.168.60.240/28

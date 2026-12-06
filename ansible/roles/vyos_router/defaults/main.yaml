@@ -11,4 +11,8 @@ vyos_router_vrrp_expected_state: >-
 # Cross-router checks (iBGP and VRRP roles) need both routers configured.
 vyos_router_verify_pair: true
 
+# Static routes to delete where present. vyos_config sends a delete line only when the
+# running config still has that route, so this stays idempotent.
+vyos_router_retired_static_routes: []
+
 vyos_router_commit_comment: homelab-infra vyos_router (HOMELAB-17)
