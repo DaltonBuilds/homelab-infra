@@ -175,7 +175,7 @@ Managed Tailscale (free Personal plan) gives the administrator TCP 8006 and 22 o
 
 ### Policy
 
-`tailscale/policy.hujson` is the entire tailnet policy. It grants the administrator login 8006 and 22 on the seven hosts, 22 on `bgp-01`/`bgp-02` (`.10`/`.11`) 6443 on `prod-api` (`192.168.50.30`, prod-cp-01) and 80/443 on `prod-lb` (`192.168.50.240/28`, homelab-prod LoadBalancer IPs), auto-approves exactly those ten `/32` routes and that `/28` from `tag:pve-mgmt-router`, never routes the VRRP VIP `.12`, and has no default allow-all rule, so traffic between other tailnet devices is denied. Its `tests` block checks allowed and denied destinations on every save; a failing test rejects the policy.
+`tailscale/policy.hujson` is the entire tailnet policy. It grants the administrator login 8006 and 22 on the seven hosts, 22 on `bgp-01`/`bgp-02` (`.10`/`.11`), 6443 on `prod-api` (`192.168.50.30`, prod-cp-01) and 80/443 on `prod-lb` (`192.168.50.240/28`, homelab-prod LoadBalancer IPs), auto-approves exactly those ten `/32` routes and that `/28` from `tag:pve-mgmt-router`, never routes the VRRP VIP `.12`, and has no default allow-all rule, so traffic between other tailnet devices is denied. Its `tests` block checks allowed and denied destinations on every save; a failing test rejects the policy.
 
 The repository is public, so the policy says `ADMIN_LOGIN` where the administrator login belongs. Policy tests need a real login; `autogroup:owner` is rejected in tests.
 
