@@ -622,7 +622,7 @@ ESO itself, its `ClusterSecretStore/openbao` and the KV path convention live in 
 - ESO's HelmRelease and the store are Ready, and the store's CA ConfigMap is `pki/homelab-root-ca.crt`.
 - A random value written to `secret/k8s/homelab-prod/smoke` syncs into a Secret in a scratch namespace `eso-check`. That Secret has exactly the key `value`, and its hash matches.
 - A second random value reaches the Secret within the 15s refresh interval plus 15s slack (`REFRESH`, `SLACK`). The script reports how long it took.
-- An `ExternalSecret` for `secret/terraform/canary` fails with OpenBao's `permission denied` and creates no Secret.
+- An `ExternalSecret` for `secret/terraform/canary` goes `Ready=False` (`SecretSyncedError`) and creates no Secret. ESO's controller log must show OpenBao's `403 permission denied` for it. ESO 2.x keeps provider errors out of the status and Events, which say only "could not get secret data from provider", so when an app's secret won't sync, read the log: `kubectl -n external-secrets logs deploy/external-secrets | grep <name>`.
 - Values are compared as SHA-256 hashes and never printed. The script deletes the namespace and the smoke path at the end.
 
 ## OpenTofu

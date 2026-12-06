@@ -9,8 +9,10 @@
 #    namespace must sync it into a Secret with exactly that key and value.
 # 3. Writes a new random value. The Secret must follow within the refresh interval (plus
 #    SLACK seconds for the reconcile queue).
-# 4. An ExternalSecret for secret/terraform/canary, outside the eso policy, must fail with
-#    OpenBao's "permission denied" and create no Secret.
+# 4. An ExternalSecret for secret/terraform/canary, outside the eso policy, must go
+#    Ready=False (SecretSyncedError) and create no Secret, and ESO's controller log must show
+#    OpenBao's 403 "permission denied" for it. ESO 2.x keeps provider errors out of the
+#    status and Events ("could not get secret data from provider"); only the log has them.
 # 5. Deletes the namespace and secret/k8s/homelab-prod/smoke.
 #
 # Values are compared as SHA-256 hashes and never printed. The smoke values are random and
@@ -125,12 +127,22 @@ wait_es() {
   return 1
 }
 
+# The latest controller-log error for ExternalSecret outside since T0 (RFC 3339). The error
+# text is OpenBao's response: URL, status code and reason, never secret data.
+outside_error() {
+  kc -n "$ESO_NS" logs deploy/external-secrets --since-time="$1" 2>/dev/null \
+    | jq -Rc --arg ns "$CHECK_NS" 'fromjson? | select(.controllerKind == "ExternalSecret"
+        and .namespace == $ns and .name == "outside" and .error != null) | .error' \
+    | tail -n 1 | jq -r '.'
+}
+
 check_sync() {
-  local h1 h2 c ev keys start elapsed got
+  local h1 h2 c err keys start elapsed got t0 i
   kc delete namespace "$CHECK_NS" --ignore-not-found --wait=true >/dev/null
   kc create namespace "$CHECK_NS" >/dev/null
   kc label namespace "$CHECK_NS" "$CHECK_LABEL" >/dev/null
 
+  t0="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   h1="$(write_smoke)"
   say "wrote   $KV_MOUNT/$SMOKE (random value, not shown)"
   external_secret smoke "$SMOKE" | kc apply -f - >/dev/null
@@ -156,15 +168,19 @@ check_sync() {
   done
   say "ok      Secret $CHECK_NS/smoke took the new value after ${elapsed}s"
 
-  # The Ready condition carries a generic message; ESO puts the provider's error in an Event.
   c="$(wait_es outside False 60)" || die "ExternalSecret outside isn't failing after 60s: $c"
-  ev="$(kc -n "$CHECK_NS" get events --field-selector involvedObject.kind=ExternalSecret,involvedObject.name=outside,type=Warning \
-    -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' | grep -m 1 -i 'permission denied' || true)"
-  [[ "$c" == *"permission denied"* || -n "$ev" ]] \
-    || die "ExternalSecret outside failed, but not with permission denied: $c"
+  [[ "$(cut -d'|' -f2 <<<"$c")" == SecretSyncedError ]] || die "ExternalSecret outside failed for another reason: $c"
   if kc -n "$CHECK_NS" get secret outside >/dev/null 2>&1; then die "Secret $CHECK_NS/outside exists; it shouldn't"; fi
-  say "ok      ExternalSecret outside ($KV_MOUNT/$OUTSIDE) refused: $(cut -d'|' -f2-3 <<<"$c" | tr '|' ' ')"
-  [[ -z "$ev" ]] || say "        event: $(head -c 300 <<<"$ev")"
+  for ((i = 0; i < 30; i += 2)); do
+    err="$(outside_error "$t0")"
+    [[ -n "$err" ]] && break
+    sleep 2
+  done
+  [[ -n "$err" ]] || die "ExternalSecret outside is $c, but ESO's log has no error for it since $t0"
+  [[ "$err" == *"Code: 403"* && "$err" == *"permission denied"* ]] \
+    || die "ExternalSecret outside failed, but not with OpenBao's 403 permission denied: $(tr '\n\t' '  ' <<<"$err" | head -c 400)"
+  say "ok      ExternalSecret outside ($KV_MOUNT/$OUTSIDE) refused: status $(cut -d'|' -f2 <<<"$c");"
+  say "        ESO log: $(grep -m 1 '^URL: ' <<<"$err") -> 403 permission denied"
 }
 
 check_eso
