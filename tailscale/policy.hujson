@@ -1,6 +1,6 @@
 // Tailnet policy for restricted PVE and VyOS remote management (ADR-013, HOMELAB-39,
-// HOMELAB-17), the homelab-prod Kubernetes API (HOMELAB-99) and the public Wi-Fi exit
-// node (HOMELAB-41).
+// HOMELAB-17), the homelab-prod Kubernetes API (HOMELAB-99), homelab-prod LoadBalancer
+// IPs (HOMELAB-104) and the public Wi-Fi exit node (HOMELAB-41).
 // Applied by .github/workflows/tailscale-policy.yaml. Console edits are overwritten.
 //
 // This file is the whole policy: anything not granted below is denied, including
@@ -23,6 +23,8 @@
 		"bgp-02": "192.168.40.11",
 		// homelab-prod's Kubernetes API on prod-cp-01 (HOMELAB-99). Only 6443 is granted.
 		"prod-api": "192.168.50.30",
+		// homelab-prod LoadBalancer IPs, announced to UniFi by Cilium BGP (HOMELAB-104).
+		"prod-lb": "192.168.50.240/28",
 	},
 
 	"tagOwners": {
@@ -44,6 +46,7 @@
 			"192.168.40.10/32": ["tag:pve-mgmt-router"],
 			"192.168.40.11/32": ["tag:pve-mgmt-router"],
 			"192.168.50.30/32": ["tag:pve-mgmt-router"],
+			"192.168.50.240/28": ["tag:pve-mgmt-router"],
 		},
 		// Only the exit node tag. The management router must never carry internet traffic.
 		"exitNode": ["tag:exit-node"],
@@ -68,6 +71,12 @@
 			"dst": ["prod-api"],
 			"ip":  ["tcp:6443"],
 		},
+		// Apps on homelab-prod LoadBalancer IPs: HTTP and HTTPS only (the Gateway, 2.6).
+		{
+			"src": ["ADMIN_LOGIN"],
+			"dst": ["prod-lb"],
+			"ip":  ["tcp:80", "tcp:443"],
+		},
 		// Internet egress through the exit node. autogroup:internet excludes private
 		// ranges, so using the exit node opens nothing on the LAN.
 		{
@@ -91,6 +100,7 @@
 				"192.168.40.66:8006", "192.168.40.66:22",
 				"192.168.40.10:22", "192.168.40.11:22",
 				"192.168.50.30:6443",
+				"192.168.50.240:80", "192.168.50.240:443", "192.168.50.250:443",
 				// Internet through the exit node.
 				"1.1.1.1:443", "8.8.8.8:53",
 			],
@@ -106,6 +116,8 @@
 				// prod-cp-01's SSH, RKE2 supervisor and kubelet; the workers' addresses.
 				"192.168.50.30:22", "192.168.50.30:9345", "192.168.50.30:10250",
 				"192.168.50.31:6443", "192.168.50.31:22",
+				// Other ports on a LoadBalancer IP, and VLAN 50 outside the LB block.
+				"192.168.50.240:22", "192.168.50.240:8080", "192.168.50.239:443",
 				// Other private ranges are not internet.
 				"10.0.0.1:443", "172.16.0.1:443",
 			],
@@ -113,7 +125,7 @@
 		{
 			// The router tag is a route carrier, not a management identity.
 			"src": "tag:pve-mgmt-router",
-			"deny": ["192.168.40.50:8006", "192.168.40.50:22", "192.168.40.10:22", "192.168.50.30:6443"],
+			"deny": ["192.168.40.50:8006", "192.168.40.50:22", "192.168.40.10:22", "192.168.50.30:6443", "192.168.50.240:443"],
 		},
 		{
 			// The exit node carries client traffic; it is not a management identity.
