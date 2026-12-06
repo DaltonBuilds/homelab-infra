@@ -567,7 +567,7 @@ If your password store is a git repository, `pass git push` afterwards. Either w
 - **Where logins work.** Both the secret_id and its tokens are bound to VLAN 10 (`APPROLE_CIDRS`). VLAN 40 hosts can't use leaked credentials, and neither can the tailnet: `tailscale/policy.hujson` denies 8200, and ts-router-01 SNATs subnet traffic to its own address. To widen this, change `APPROLE_CIDRS` in the script, rerun `apply`, and say why on the ticket.
 - **Where the credentials live.** In `pass`: `homelab/vault/{terraform,ansible}-role-id` and `-secret-id`. They never touch a file, a command line or the terminal. Both IDs are treated as secret. The secret_id doesn't expire. `credentials` keeps exactly one live per role: it stores the new one, checks `pass` holds it, and only then destroys every older one by accessor. To rotate, run it again. If storing fails, the new secret_id is destroyed and the old one keeps working.
 - **What `check` proves.** For each role it logs in from the workstation and checks the token: policies exactly `default` + its own, TTL ≤ 1h, bound to `APPROLE_CIDRS`. The token reads its own canary (`secret/<role>/canary`, not a secret). Reading the other role's canary and `sys/policies` is denied. It then revokes the token. Finally it sends the same credentials over SSH stdin to a node and logs in from the node's loopback, which must be refused as outside the CIDRs.
-- **KV conventions.** `secret/terraform/*` holds OpenTofu inputs (Proxmox API token, cloud-init). `secret/ansible/*` holds Ansible inputs (for example `rke2/homelab-prod`). `secret/k8s/<cluster>/*` is reserved for ESO (Phase 2.3). Seed values with the root token on a node's localhost, never from a file in this repo.
+- **KV conventions.** `secret/terraform/*` holds OpenTofu inputs (Proxmox API token, cloud-init). `secret/ansible/*` holds Ansible inputs (for example `rke2/homelab-prod`). `secret/k8s/<cluster>/*` is for ESO (see [OpenBao Kubernetes auth](#openbao-kubernetes-auth)). Seed values with the root token on a node's localhost, never from a file in this repo.
 - **Left out on purpose.** The guide also grants `ssh/creds/otp-baremetal` (Phase 0.9 is deferred) and gives Ansible `pki_int/issue/internal-services` (no fast-path play issues certificates). Add them back when something needs them.
 
 ### Ansible and OpenBao
@@ -585,6 +585,35 @@ openbao/with-approle.sh ansible -- mise exec -- ansible-playbook ansible/playboo
 `hvac` comes with `ansible-core` through `uvx_args` in `mise.toml`. mise doesn't rebuild an installed tool when only its arguments change, so after pulling this change run `mise install -f ansible-core`, and install the collections again (`ansible-galaxy collection install -r ansible/requirements.yml`).
 
 **pass or OpenBao?** New roles read their secrets from OpenBao KV under `secret/ansible/*` (for example the RKE2 join token at `secret/ansible/rke2/homelab-prod`), seeded with the root token. Secrets that OpenBao itself depends on stay in `pass`: the GCP unseal key and the root token. So do bootstrap secrets used before OpenBao exists, such as Tailscale enrollment keys, which are supplied per run. Existing `pass` lookups aren't converted.
+
+## OpenBao Kubernetes auth
+
+`openbao/k8s-auth.sh` sets up Phase 2.2 ([HOMELAB-107](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-107)): workloads on homelab-prod log in to `auth/k8s-homelab-prod` with a ServiceAccount token, so no OpenBao token is stored in the cluster. homelab-dev and mgmt get their own backends later.
+
+```sh
+openbao/k8s-auth.sh apply   # backend, policies, roles, canary (root token; LAN, plain terminal)
+openbao/k8s-auth.sh check   # test pods log in; kubectl only, works over Tailscale too
+```
+
+`apply` first needs the TokenReview account from homelab-gitops (`infrastructure/configs/openbao-tokenreview`): ServiceAccount `kube-system/openbao-tokenreview`, bound to `system:auth-delegator`, and a `kubernetes.io/service-account-token` Secret, which the cluster fills in. `apply` confirms that account may create TokenReviews and that every vault node reaches `https://192.168.50.30:6443` with a certificate that validates against the cluster CA. It then pipes the Secret's token and CA through `jq` into the backend config on the active node's stdin. The token never appears on a command line or the terminal. To rotate it, delete the Secret (Flux recreates it) and rerun `apply`.
+
+We chose a dedicated reviewer over the client's-own-JWT mode. In that mode, the eso and cert-manager ServiceAccounts would themselves need `system:auth-delegator`.
+
+| Role | ServiceAccount | Audience | Policy (`openbao/policies/`) | Grants |
+|---|---|---|---|---|
+| `eso` | `external-secrets/external-secrets` | `openbao` | `eso-homelab-prod` | read `secret/data/k8s/homelab-prod/*`, read/list its metadata |
+| `cert-manager` | `cert-manager/cert-manager` | `vault://openbao-internal` | `cert-manager-homelab-prod` | `pki_int/sign/homelab-prod-ingress` only |
+
+- **Bindings.** Each role takes exactly one ServiceAccount name, one namespace and one audience. Tokens last 1h (no renewal past that) and work only from `192.168.50.0/24` (`K8S_CIDRS`), because Cilium masquerades pod traffic to OpenBao to the node's address.
+- **What consumers must set.** ESO's ClusterSecretStore (2.3) uses `serviceAccountRef` with `audiences: [openbao]`. cert-manager's ClusterIssuer (2.4) must be named `openbao-internal`, because cert-manager mints `vault://<issuer>` tokens for a ClusterIssuer. The PKI role `homelab-prod-ingress` doesn't exist until HOMELAB-111 adds it to `pki/openbao-pki.sh`.
+- **Backend config.** `kubernetes_host` is the control-plane IP, which the API certificate carries. `disable_local_ca_jwt=true`, because OpenBao runs outside the cluster. The issuer isn't set: the TokenReview already proves a JWT came from this cluster. The RKE2 issuer is `https://kubernetes.default.svc.cluster.local`.
+- **What `check` proves.** It runs five restricted pods (image `quay.io/openbao/openbao:2.6.5`, pinned by digest) that log in through `https://vault.homelab.internal:8200`.
+  - The right ServiceAccount, namespace and audience get a token whose policies are exactly `default` plus the role's own. Its TTL is at most 1h and its capabilities are as in the table above.
+  - eso reads `secret/k8s/homelab-prod/canary`; cert-manager can't.
+  - These are refused: the default ServiceAccount in the right namespace; the right ServiceAccount name in another namespace; the API-audience token; and each role's ServiceAccount trying the other role.
+  - A missing backend also answers `403`, so the refusals count only because the two positive logins succeed in the same run.
+  - The pods print only outcomes, never tokens. Each pod revokes its token.
+  - `check` deletes the pods. It also deletes any namespaces and ServiceAccounts it created, but leaves ones that already existed (ESO's and cert-manager's, once installed).
 
 ## OpenTofu
 

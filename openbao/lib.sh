@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared by openbao/openbao-auth.sh and tofu/proxmox-token.sh. Source it; don't run it.
+# Shared by openbao/openbao-auth.sh, openbao/k8s-auth.sh and tofu/proxmox-token.sh. Source it; don't run it.
 #
 # Root operations run over SSH against the active node's own localhost. The root token goes
 # from pass into the node's token helper without being shown, and logout removes it.
@@ -26,6 +26,13 @@ LOGGED_IN=0
 on_node() {
   # shellcheck disable=SC2029  # expanding on the client side is the point
   "$OPENBAO_SSH" "${OPENBAO_SSH_USER}@${NODE}" "$(printf '%q ' "$@")"
+}
+# SSH to a vault node other than the active one ($NODE stays the active node for bao_).
+on_host() {
+  local host="$1"
+  shift
+  # shellcheck disable=SC2029  # expanding on the client side is the point
+  "$OPENBAO_SSH" "${OPENBAO_SSH_USER}@${host}" "$(printf '%q ' "$@")"
 }
 # shellcheck disable=SC2086  # OPENBAO_NODE_ENV holds VAR=value words
 bao_() { on_node env $OPENBAO_NODE_ENV bao "$@"; }

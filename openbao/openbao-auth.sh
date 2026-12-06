@@ -305,14 +305,6 @@ report_snapshot_role() {
   say "        $SNAPSHOT_ROLE: policy $SNAPSHOT_ROLE, token 15m, secret_id no expiry, CIDRs $(snapshot_cidrs)"
 }
 
-# SSH to a vault node other than the active one ($NODE stays the active node for bao_).
-on_host() {
-  local host="$1"
-  shift
-  # shellcheck disable=SC2029  # expanding on the client side is the point
-  "$OPENBAO_SSH" "${OPENBAO_SSH_USER}@${host}" "$(printf '%q ' "$@")"
-}
-
 # Accessors of the secret_ids issued to node IP (by their metadata), one per line.
 snapshot_accessors_for() {
   local ip="$1" a
