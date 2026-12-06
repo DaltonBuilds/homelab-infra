@@ -615,6 +615,16 @@ We chose a dedicated reviewer over the client's-own-JWT mode. In that mode, the 
   - The pods print only outcomes, never tokens. Each pod revokes its token.
   - `check` deletes the pods. It also deletes any namespaces and ServiceAccounts it created, but leaves ones that already existed (ESO's and cert-manager's, once installed).
 
+### External Secrets Operator check
+
+ESO itself, its `ClusterSecretStore/openbao` and the KV path convention live in homelab-gitops (`infrastructure/*/external-secrets`, README "Secrets"; [HOMELAB-109](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-109)). `openbao/eso-check.sh` tests the whole path (root token; LAN, plain terminal):
+
+- ESO's HelmRelease and the store are Ready, and the store's CA ConfigMap is `pki/homelab-root-ca.crt`.
+- A random value written to `secret/k8s/homelab-prod/smoke` syncs into a Secret in a scratch namespace `eso-check`. That Secret has exactly the key `value`, and its hash matches.
+- A second random value reaches the Secret within the 15s refresh interval plus 15s slack (`REFRESH`, `SLACK`). The script reports how long it took.
+- An `ExternalSecret` for `secret/terraform/canary` fails with OpenBao's `permission denied` and creates no Secret.
+- Values are compared as SHA-256 hashes and never printed. The script deletes the namespace and the smoke path at the end.
+
 ## OpenTofu
 
 OpenTofu provisions guests only, never hypervisors or cluster membership (Phase 1.1, [HOMELAB-76](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-76)). Each environment in `tofu/environments/` is a root module with its own local state. `versions.tf`, `encryption.tf`, `providers.tf` and `guests.tf` are symlinks to `_shared/`, so one edit covers every environment. Each environment commits its `.terraform.lock.hcl`.
