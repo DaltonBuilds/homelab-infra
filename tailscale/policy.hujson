@@ -1,6 +1,7 @@
 // Tailnet policy for restricted PVE and VyOS remote management (ADR-013, HOMELAB-39,
 // HOMELAB-17), the homelab-prod Kubernetes API (HOMELAB-99), homelab-prod LoadBalancer
-// IPs (HOMELAB-104) and the public Wi-Fi exit node (HOMELAB-41).
+// IPs (HOMELAB-104), split DNS for homelab.internal (HOMELAB-105) and the public Wi-Fi
+// exit node (HOMELAB-41).
 // Applied by .github/workflows/tailscale-policy.yaml. Console edits are overwritten.
 //
 // This file is the whole policy: anything not granted below is denied, including
@@ -25,6 +26,9 @@
 		"prod-api": "192.168.50.30",
 		// homelab-prod LoadBalancer IPs, announced to UniFi by Cilium BGP (HOMELAB-104).
 		"prod-lb": "192.168.50.240/28",
+		// UniFi's VLAN 40 resolver: the split DNS nameserver for homelab.internal
+		// (HOMELAB-105). Only port 53 is granted; never the gateway's UI.
+		"unifi-dns": "192.168.40.1",
 	},
 
 	"tagOwners": {
@@ -47,6 +51,7 @@
 			"192.168.40.11/32": ["tag:pve-mgmt-router"],
 			"192.168.50.30/32": ["tag:pve-mgmt-router"],
 			"192.168.50.240/28": ["tag:pve-mgmt-router"],
+			"192.168.40.1/32":   ["tag:pve-mgmt-router"],
 		},
 		// Only the exit node tag. The management router must never carry internet traffic.
 		"exitNode": ["tag:exit-node"],
@@ -77,6 +82,12 @@
 			"dst": ["prod-lb"],
 			"ip":  ["tcp:80", "tcp:443"],
 		},
+		// Split DNS: homelab.internal queries to UniFi. Nothing else on the gateway.
+		{
+			"src": ["ADMIN_LOGIN"],
+			"dst": ["unifi-dns"],
+			"ip":  ["udp:53", "tcp:53"],
+		},
 		// Internet egress through the exit node. autogroup:internet excludes private
 		// ranges, so using the exit node opens nothing on the LAN.
 		{
@@ -101,14 +112,15 @@
 				"192.168.40.10:22", "192.168.40.11:22",
 				"192.168.50.30:6443",
 				"192.168.50.240:80", "192.168.50.240:443", "192.168.50.250:443",
+				"192.168.40.1:53",
 				// Internet through the exit node.
 				"1.1.1.1:443", "8.8.8.8:53",
 			],
 			"deny": [
 				// Other ports on a PVE host: SPICE proxy, HTTPS, corosync.
 				"192.168.40.50:3128", "192.168.40.50:443", "192.168.40.66:5405",
-				// Other VLAN 40 services and the gateway.
-				"192.168.40.1:443", "192.168.40.20:8200",
+				// Other VLAN 40 services and the gateway's UI and SSH.
+				"192.168.40.1:443", "192.168.40.1:22", "192.168.40.20:8200",
 				// BGP and HTTPS on a VyOS router, and SSH to the VRRP VIP.
 				"192.168.40.10:179", "192.168.40.11:443", "192.168.40.12:22",
 				// The Tailscale routers themselves.
@@ -125,7 +137,7 @@
 		{
 			// The router tag is a route carrier, not a management identity.
 			"src": "tag:pve-mgmt-router",
-			"deny": ["192.168.40.50:8006", "192.168.40.50:22", "192.168.40.10:22", "192.168.50.30:6443", "192.168.50.240:443"],
+			"deny": ["192.168.40.50:8006", "192.168.40.50:22", "192.168.40.10:22", "192.168.50.30:6443", "192.168.50.240:443", "192.168.40.1:53"],
 		},
 		{
 			// The exit node carries client traffic; it is not a management identity.

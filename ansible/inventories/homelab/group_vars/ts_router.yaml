@@ -36,7 +36,11 @@ ts_router_k8s_api_hosts:
 # BGP; the policy grants only 80/443 on them.
 ts_router_lb_prefixes:
   - 192.168.50.240/28
+# HOMELAB-105: UniFi's VLAN 40 resolver, the split DNS nameserver for homelab.internal
+# (unifi/dns-records.md). The policy grants only port 53 on it.
+ts_router_dns_prefixes:
+  - 192.168.40.1/32
 # The seven PVE management addresses, the two VyOS router addresses, the homelab-prod
-# API (derived from inventory) and the LoadBalancer block. Never the VRRP VIP: it moves
-# between routers and carries no management.
-ts_router_routes: "{{ ((groups['pve'] + groups['vyos'] + ts_router_k8s_api_hosts) | map('extract', hostvars, 'ansible_host') | map('regex_replace', '$', '/32') | list + ts_router_lb_prefixes) | sort }}"
+# API (derived from inventory), the LoadBalancer block and the resolver. Never the VRRP
+# VIP: it moves between routers and carries no management.
+ts_router_routes: "{{ ((groups['pve'] + groups['vyos'] + ts_router_k8s_api_hosts) | map('extract', hostvars, 'ansible_host') | map('regex_replace', '$', '/32') | list + ts_router_lb_prefixes + ts_router_dns_prefixes) | sort }}"
