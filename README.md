@@ -138,6 +138,8 @@ Guests that were running when VLAN filtering was turned on keep only VID 1 on th
 
 To add a VLAN later, for example 70, add it to the host's `pve_network_bridge_vids` after the switch trunks it, then run the playbook for that host.
 
+**NIC offloads ([HOMELAB-120](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-120)).** pve-01 to pve-06 use the onboard Intel I219 (`e1000e`). With TCP and generic segmentation offload (TSO, GSO) on, it hangs under sustained guest traffic. The kernel logs `e1000e … nic0: Detected Hardware Unit Hang` every two seconds, and the host stays off the network until a reboot. On 2026-12-04/06 this took down pve-05, pve-04 and pve-06 in turn, each running a homelab-prod node. `pve_network_bridge_port_offloads_off: [tso, gso]` (group_vars; pve-07's Broadcom `bnxt_en` overrides it with `[]`) puts a `post-up ethtool -K nic0 tso off gso off` on the port's stanza. The play switches the offloads off on the running port after the reload, and verification fails if any of them is still on. To look for hangs: `journalctl -k -b -1 | grep -c 'Hardware Unit Hang'`.
+
 ## pve-07 GPU adoption
 
 The hardware IDs and ARC observation in `ansible/inventories/homelab/host_vars/pve-07.yaml` come from HOMELAB-11's verified 2026-09-27 implementation. Inspect the current host before adopting them. The role checks PCI addresses/IDs, IOMMU isolation, ASPEED framebuffer availability and the observed **6647971840-byte ARC cap**; it never changes that cap or kernel arguments. Hardware/console differences stop the play for review.

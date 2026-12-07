@@ -6,6 +6,8 @@ pve_network_maintenance_confirmed: false
 pve_network_bridge_vlan_aware: false
 pve_network_bridge_vids: []
 pve_network_manual_nics: []
+# Offloads (ethtool -k short names) switched off on the bridge port at every ifup.
+pve_network_bridge_port_offloads_off: []
 
 # If the play loses the host or a post-change check fails, this timer restores the old file.
 pve_network_rollback_seconds: 300

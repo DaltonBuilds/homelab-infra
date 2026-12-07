@@ -3,6 +3,9 @@ auto lo
 iface lo inet loopback
 
 iface {{ pve_network_bridge_port }} inet manual
+{% if pve_network_bridge_port_offloads_off | length > 0 %}
+	post-up /usr/sbin/ethtool -K {{ pve_network_bridge_port }} {{ pve_network_bridge_port_offloads_off | map('regex_replace', '$', ' off') | join(' ') }}
+{% endif %}
 
 auto {{ pve_baseline_bridge }}
 iface {{ pve_baseline_bridge }} inet static
