@@ -15,6 +15,38 @@
   changed_when: false
   check_mode: false
 
+- name: Read the physical port's offloads
+  ansible.builtin.command: /usr/sbin/ethtool -k {{ pve_network_bridge_port }}
+  register: pve_network_port_offloads
+  changed_when: false
+  check_mode: false
+
+- name: Verify the declared offloads are off
+  ansible.builtin.assert:
+    that:
+      - still_on | length == 0
+    fail_msg: >-
+      {{ pve_network_bridge_port }} still has {{ still_on | join(', ') }} on; inventory says off (HOMELAB-120).
+      Run pve-network.yaml, or for now: ethtool -K {{ pve_network_bridge_port }}
+      {{ pve_network_bridge_port_offloads_off | map('regex_replace', '$', ' off') | join(' ') }}
+  vars:
+    offload_names:
+      tso: tcp-segmentation-offload
+      gso: generic-segmentation-offload
+      gro: generic-receive-offload
+      lro: large-receive-offload
+      tx: tx-checksumming
+      rx: rx-checksumming
+      sg: scatter-gather
+    still_on: >-
+      {%- set ns = namespace(on=[]) -%}
+      {%- for o in pve_network_bridge_port_offloads_off -%}
+      {%- if pve_network_port_offloads.stdout is search('(?m)^' ~ offload_names[o] ~ ': on') -%}
+      {%- set ns.on = ns.on + [o] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.on }}
+
 - name: Check the running interfaces against the file
   ansible.builtin.command: /usr/sbin/ifquery --all --check
   register: pve_network_ifquery
