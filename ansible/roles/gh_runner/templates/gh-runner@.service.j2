@@ -14,8 +14,11 @@ WorkingDirectory={{ gh_runner_root }}/%i
 ExecStart={{ gh_runner_root }}/%i/run.sh
 Restart=always
 RestartSec=10
-# Let a running job finish its step when the service stops; the runner handles SIGTERM.
-KillMode=process
+# SIGTERM to run.sh, which passes it to the listener (a running job is cancelled), then
+# SIGKILL to whatever is left. Not KillMode=process: that leaves run-helper.sh and
+# Runner.Listener running after a stop, and the next start fails with "A session for this
+# runner already exists" and restarts forever.
+KillMode=mixed
 KillSignal=SIGTERM
 TimeoutStopSec=5min
 
