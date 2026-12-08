@@ -47,6 +47,21 @@
       Not active on {{ inventory_hostname }}:
       {{ gh_runner_active.results | rejectattr('stdout', 'eq', 'active') | map(attribute='item') | list }}
 
+# One listener per runner: a second one means a listener outlived its service (HOMELAB-121).
+- name: Count each runner's listeners
+  ansible.builtin.command: /usr/bin/pgrep -fc ^{{ gh_runner_root }}/{{ item }}/bin/Runner.Listener
+  loop: "{{ gh_runner_names }}"
+  register: gh_runner_listeners
+  changed_when: false
+  failed_when: false
+
+- name: Check each runner has exactly one listener
+  ansible.builtin.assert:
+    that: gh_runner_listeners.results | map(attribute='stdout') | unique == ['1']
+    fail_msg: >-
+      Listener counts on {{ inventory_hostname }}:
+      {{ dict(gh_runner_listeners.results | map(attribute='item') | zip(gh_runner_listeners.results | map(attribute='stdout'))) }}
+
 # GitHub's view: online, with the label. A runner takes a few seconds to connect after a
 # (re)start, so retry.
 - name: Read the runners from GitHub
