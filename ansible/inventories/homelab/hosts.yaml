@@ -75,5 +75,10 @@ all:
           hosts:
             agents-01:
               ansible_host: 192.168.60.40
+        # HOMELAB-121: self-hosted GitHub Actions runners for big-mvp, on pve-02 (gh-runners.yaml).
+        ci:
+          hosts:
+            ci-01:
+              ansible_host: 192.168.60.41
       vars:
         ansible_user: dalton

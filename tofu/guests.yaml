@@ -108,3 +108,20 @@ guests:
     memory_mb: 20480
     disk_gb: 200
     datastore: local-zfs
+
+  # Self-hosted GitHub Actions runners for big-mvp (HOMELAB-121, gh_runner role). Not on
+  # agents-01: a job holds the Docker socket, which is root on its host, and agents-01
+  # holds the harness's GitHub App and OpenRouter keys. VLAN 60 for the same reason as
+  # agents-01. pve-02 (i5-8500, 6 cores, 32 GiB) runs only bgp-02 and vault-02, so 4 cores
+  # leave room for them. x86-64-v3: the web linter needs AVX2 (see agents-01).
+  ci-01:
+    environment: agents
+    node: pve-02
+    vm_id: 141
+    mac: "BC:24:11:F0:00:8D"
+    vlan: 60
+    address: 192.168.60.41
+    cores: 4
+    cpu_type: x86-64-v3
+    memory_mb: 12288
+    disk_gb: 120

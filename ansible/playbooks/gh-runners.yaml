@@ -1,0 +1,25 @@
+---
+# HOMELAB-121: self-hosted GitHub Actions runners for big-mvp on ci-01 (pve-02, VLAN 60).
+# Run pve-guest-assets.yaml, `tofu/tofu.sh agents apply` and vm-baseline.yaml first.
+# Registering a new runner needs the workstation's `gh` signed in as a big-mvp admin.
+#   ansible-playbook ansible/playbooks/gh-runners.yaml --check --diff
+#   ansible-playbook ansible/playbooks/gh-runners.yaml --diff
+- name: Install the GitHub Actions runners
+  hosts: ci
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Apply the role
+      ansible.builtin.import_role:
+        name: gh_runner
+
+    - name: Restart before verifying
+      ansible.builtin.meta: flush_handlers
+
+    # Check mode predicts changes it did not make, so post-change assertions would fail.
+    - name: Verify the runners
+      ansible.builtin.include_role:
+        name: gh_runner
+        tasks_from: verify
+      when: not ansible_check_mode

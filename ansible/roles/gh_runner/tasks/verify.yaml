@@ -1,0 +1,70 @@
+---
+# HOMELAB-121: read-only. Each runner is running here and online on GitHub with its label.
+
+- name: Name the runners
+  ansible.builtin.set_fact:
+    gh_runner_names: "{{ range(1, gh_runner_count | int + 1) | map('string') | map('regex_replace', '^', inventory_hostname ~ '-') | list }}"
+
+- name: Read the host's state
+  ansible.builtin.command: "{{ item.value }}"
+  loop: "{{ checks | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    checks:
+      docker: /usr/bin/systemctl is-active docker
+      gh: /usr/bin/gh --version
+      groups: /usr/bin/id -nG {{ gh_runner_user }}
+      timer: /usr/bin/systemctl is-enabled gh-runner-prune.timer
+  register: gh_runner_state
+  changed_when: false
+  failed_when: false
+
+- name: Index the results
+  ansible.builtin.set_fact:
+    st: "{{ dict(gh_runner_state.results | map(attribute='item.key') | zip(gh_runner_state.results)) }}"
+
+- name: Check the host
+  ansible.builtin.assert:
+    that:
+      - st.docker.stdout == 'active'
+      - st.gh.rc == 0
+      - "'docker' in st.groups.stdout.split()"
+      - st.timer.stdout == 'enabled'
+    fail_msg: gh_runner host setup differs on {{ inventory_hostname }}.
+
+- name: Read each runner's service
+  ansible.builtin.command: /usr/bin/systemctl is-active gh-runner@{{ item }}
+  loop: "{{ gh_runner_names }}"
+  register: gh_runner_active
+  changed_when: false
+  failed_when: false
+
+- name: Check each runner's service is active
+  ansible.builtin.assert:
+    that: gh_runner_active.results | map(attribute='stdout') | unique == ['active']
+    fail_msg: >-
+      Not active on {{ inventory_hostname }}:
+      {{ gh_runner_active.results | rejectattr('stdout', 'eq', 'active') | map(attribute='item') | list }}
+
+# GitHub's view: online, with the label. A runner takes a few seconds to connect after a
+# (re)start, so retry.
+- name: Read the runners from GitHub
+  ansible.builtin.command: >-
+    gh api repos/{{ gh_runner_repo }}/actions/runners --paginate
+    --jq '.runners[] | {name, status, labels: [.labels[].name]}'
+  delegate_to: localhost
+  become: false
+  register: gh_runner_github
+  changed_when: false
+  check_mode: false
+  vars:
+    gh_runner_online: >-
+      {{ gh_runner_github.stdout_lines | map('from_json')
+         | selectattr('name', 'in', gh_runner_names)
+         | selectattr('status', 'eq', 'online')
+         | selectattr('labels', 'contains', gh_runner_label)
+         | map(attribute='name') | list }}
+  until: gh_runner_github.rc == 0 and (gh_runner_online | length) == (gh_runner_names | length)
+  retries: 6
+  delay: 10
