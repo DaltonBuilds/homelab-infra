@@ -1,0 +1,20 @@
+---
+# HOMELAB-121: self-hosted GitHub Actions runners for big-mvp on ci-01.
+
+gh_runner_repo: DaltonBuilds/big-mvp
+# big-mvp's workflows run on `${{ vars.CI_RUNNER || 'ubuntu-latest' }}`; set CI_RUNNER to this.
+gh_runner_label: big-mvp
+# One runner service per slot (ci-01-1 .. ci-01-N), each running one job at a time.
+gh_runner_count: 3
+
+# Only used to install a new runner. A registered runner updates itself when GitHub
+# releases a new version, so the installed version can be newer than this; GitHub stops
+# sending jobs to runners that are too old. SHA256 from the release notes.
+gh_runner_version: 2.338.2
+gh_runner_sha256: baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
+
+gh_runner_user: ghrunner
+gh_runner_root: /opt/actions-runner
+
+# Docker images and build cache unused for this long are removed by a weekly timer.
+gh_runner_prune_until: 168h

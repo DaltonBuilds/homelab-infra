@@ -1,0 +1,204 @@
+---
+# HOMELAB-121: persistent self-hosted runners for big-mvp. A runner is registered once,
+# with a one-hour registration token minted by the workstation's `gh` during the run; the
+# token is never written to the VM or a log. Each runner keeps only its own credential
+# (.credentials, .runner). Never deregisters or deletes a runner.
+
+- name: Name the runners
+  ansible.builtin.set_fact:
+    gh_runner_names: "{{ range(1, gh_runner_count | int + 1) | map('string') | map('regex_replace', '^', inventory_hostname ~ '-') | list }}"
+
+# The runner itself needs libicu, libssl, libkrb5, zlib and lttng (.NET); the rest is what
+# big-mvp's jobs call on ubuntu-latest: git, gh, jq, python3, a C toolchain, zip.
+- name: Install Docker, the runner's libraries and the jobs' tools
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - docker-buildx
+      - git
+      - jq
+      - curl
+      - unzip
+      - zip
+      - build-essential
+      - python3
+      - ca-certificates
+      - libicu-dev
+      - libssl3t64
+      - libkrb5-3
+      - zlib1g
+      - liblttng-ust1t64
+    cache_valid_time: 3600
+
+- name: Add the GitHub CLI apt repository
+  ansible.builtin.deb822_repository:
+    name: github-cli
+    types: deb
+    uris: https://cli.github.com/packages
+    suites: stable
+    components: main
+    signed_by: https://cli.github.com/packages/githubcli-archive-keyring.gpg
+  register: gh_runner_gh_repo
+
+# First check-mode run: the repository isn't really added, so gh can't resolve.
+- name: Install gh
+  ansible.builtin.apt:
+    name: gh
+    update_cache: "{{ gh_runner_gh_repo is changed }}"
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Run Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# In the docker group, so jobs can start service containers. That makes a job root on
+# this VM; ci-01 holds nothing but the runners' own credentials for that reason.
+- name: Create the runner user
+  ansible.builtin.user:
+    name: "{{ gh_runner_user }}"
+    system: true
+    home: /var/lib/{{ gh_runner_user }}
+    create_home: true
+    shell: /bin/bash
+    groups: docker
+    append: true
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Create the shared directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - "{{ gh_runner_root }}"
+    - "{{ gh_runner_root }}/dist"
+
+- name: Create one directory per runner
+  ansible.builtin.file:
+    path: "{{ gh_runner_root }}/{{ item }}"
+    state: directory
+    owner: "{{ gh_runner_user }}"
+    group: "{{ gh_runner_user }}"
+    mode: '0750'
+  loop: "{{ gh_runner_names }}"
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Download the runner release
+  ansible.builtin.get_url:
+    url: https://github.com/actions/runner/releases/download/v{{ gh_runner_version }}/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz
+    dest: "{{ gh_runner_root }}/dist/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz"
+    checksum: sha256:{{ gh_runner_sha256 }}
+    owner: root
+    group: root
+    mode: '0644'
+
+# ---- registration: only runners without a .runner file ----
+
+- name: Look for each runner's registration
+  ansible.builtin.stat:
+    path: "{{ gh_runner_root }}/{{ item }}/.runner"
+  loop: "{{ gh_runner_names }}"
+  register: gh_runner_registered
+
+- name: List the runners to register
+  ansible.builtin.set_fact:
+    gh_runner_new: "{{ gh_runner_registered.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+
+- name: Register the new runners
+  when: gh_runner_new | length > 0 and not ansible_check_mode
+  block:
+    # An existing runner may have updated itself; unpacking the older release over it
+    # would downgrade it, so only new runners are unpacked.
+    - name: Unpack the runner into each new runner's directory
+      ansible.builtin.unarchive:
+        src: "{{ gh_runner_root }}/dist/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz"
+        dest: "{{ gh_runner_root }}/{{ item }}"
+        remote_src: true
+        owner: "{{ gh_runner_user }}"
+        group: "{{ gh_runner_user }}"
+      loop: "{{ gh_runner_new }}"
+
+    # Needs a workstation `gh` signed in as a repository admin. Valid for one hour.
+    - name: Mint a registration token on the workstation
+      ansible.builtin.command: >-
+        gh api --method POST repos/{{ gh_runner_repo }}/actions/runners/registration-token
+        --jq .token
+      delegate_to: localhost
+      become: false
+      run_once: true
+      changed_when: false
+      no_log: true
+      register: gh_runner_token
+
+    # --replace takes over a GitHub-side runner of the same name, e.g. after a rebuild.
+    - name: Register each new runner
+      ansible.builtin.command:
+        argv:
+          - ./config.sh
+          - --unattended
+          - --url
+          - https://github.com/{{ gh_runner_repo }}
+          - --token
+          - "{{ gh_runner_token.stdout | trim }}"
+          - --name
+          - "{{ item }}"
+          - --labels
+          - "{{ gh_runner_label }}"
+          - --work
+          - _work
+          - --replace
+        chdir: "{{ gh_runner_root }}/{{ item }}"
+        creates: "{{ gh_runner_root }}/{{ item }}/.runner"
+      become_user: "{{ gh_runner_user }}"
+      loop: "{{ gh_runner_new }}"
+      no_log: true
+      register: gh_runner_config
+
+  rescue:
+    # no_log hides the token, and with it config.sh's own error; show only the output.
+    - name: Show why registration failed
+      ansible.builtin.debug:
+        msg: "{{ (gh_runner_config.results | default([]) | map(attribute='stdout_lines', default=[]) | flatten)[-20:] }}"
+
+    - name: Stop after a failed registration
+      ansible.builtin.fail:
+        msg: >-
+          Registering runners on {{ inventory_hostname }} failed. Check that `gh auth status`
+          on the workstation is signed in as an admin of {{ gh_runner_repo }}.
+
+# ---- services ----
+
+- name: Install the units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /etc/systemd/system/{{ item }}
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - gh-runner@.service
+    - gh-runner-prune.service
+    - gh-runner-prune.timer
+  register: gh_runner_units
+  notify: Restart runners
+
+- name: Run each runner
+  ansible.builtin.systemd_service:
+    name: gh-runner@{{ item }}
+    daemon_reload: "{{ gh_runner_units is changed }}"
+    enabled: true
+    state: started
+  loop: "{{ gh_runner_names }}"
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Run the prune timer
+  ansible.builtin.systemd_service:
+    name: gh-runner-prune.timer
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"

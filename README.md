@@ -29,7 +29,8 @@ homelab-infra/
 │       ├── vault_baseline/          # OpenBao VM hardening, firewall, pinned package, openbao.hcl and TLS
 │       ├── rke2/                    # homelab-prod: pinned RKE2 server/agents, CIS profile, Cilium values
 │       ├── kubeconfig/              # homelab-prod admin kubeconfig from prod-cp-01 into pass
-│       └── snapshots/               # OpenBao Raft and RKE2 etcd snapshots to nfs-01, and their checks
+│       ├── snapshots/               # OpenBao Raft and RKE2 etcd snapshots to nfs-01, and their checks
+│       └── gh_runner/               # self-hosted GitHub Actions runners for big-mvp on ci-01
 ├── gcp/vault-kms.sh                 # GCP KMS key + service account for OpenBao auto-unseal
 ├── pki/root-ca.sh                   # offline root CA ceremony: create, sign the intermediate, safe copy
 ├── pki/homelab-root-ca.crt          # the root certificate (public)
@@ -666,7 +667,7 @@ tofu/tofu.sh scratch plan
 tofu/tofu.sh scratch apply
 ```
 
-Guest IDs: 130–139 storage, 201–209 homelab-prod, 900–999 scratch. The module refuses 100, 102, 110, 111 and 120–122. MACs are `BC:24:11:F0:` followed by the guest ID's four hex digits. The `scratch` environment is for throwaway guests: destroy them when you're done. A guest that reused a planned address leaves a stale host key, so run `ssh-keygen -R <address>` afterwards.
+Guest IDs: 130–139 storage, 140–149 agents, 201–209 homelab-prod, 900–999 scratch. The module refuses 100, 102, 110, 111 and 120–122. MACs are `BC:24:11:F0:` followed by the guest ID's four hex digits. The `scratch` environment is for throwaway guests: destroy them when you're done. A guest that reused a planned address leaves a stale host key, so run `ssh-keygen -R <address>` afterwards.
 
 ### Proxmox API token
 
@@ -756,6 +757,28 @@ mise exec -- ansible-playbook ansible/playbooks/snapshots-verify.yaml         # 
 - **etcd ([HOMELAB-97](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-97)).** `rke2-etcd-snapshot-copy.timer` on prod-cp-01 every hour at :20 copies each RKE2 snapshot that nfs-01 lacks and checks the copy. Ages and retention count from the Unix time in the snapshot's name, because over NFSv4.2 nfs-01 drops a client-set mtime (`touch -d` and `cp -p` succeed but don't stick; NFSv4.1 keeps them).
 - **On nfs-01.** `/tank/openbao-raft` (from the three vault nodes) and `/tank/etcd-homelab-prod` (from prod-cp-01 only), each with a `.sha256` beside every file. Every client user, root included, is squashed to one numeric owner (64096, 64097) that owns the directory, mode 0700. A snapshot holds every secret: OpenBao's encrypted under the KMS-wrapped root key, Kubernetes' under the key the join token unlocks. Kept 30 days, never fewer than the newest 20 (OpenBao) or 10 (etcd). The pool's ZFS snapshots keep pruned files for another 28 days.
 - **Jobs.** Each job mounts its export only while it runs, in the unit's own mount namespace. A failure retries twice, 5 minutes apart, then stays failed in `systemctl status` and the journal. `snapshots-verify.yaml` fails when a timer is off, a last run failed, the newest snapshot is too old (7 h OpenBao, 13 h etcd), or it doesn't match its `.sha256`. On the vault nodes, `rpcbind` (an `nfs-common` dependency NFSv4 doesn't use) is masked.
+
+## GitHub Actions runners
+
+`playbooks/gh-runners.yaml` (role `gh_runner`, [HOMELAB-121](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-121)) runs self-hosted runners for the private `big-mvp` repo on `ci-01` (guest 141, pve-02, VLAN 60, 192.168.60.41). Public repos keep GitHub's hosted runners: those are free, and a self-hosted runner on a public repo would run fork pull requests on homelab hardware.
+
+```sh
+mise exec -- ansible-playbook ansible/playbooks/pve-guest-assets.yaml --limit pve-02 --diff
+tofu/tofu.sh agents plan                                                     # adds ci-01 only
+tofu/tofu.sh agents apply
+mise exec -- ansible-playbook ansible/playbooks/vm-baseline.yaml --limit ci-01 --diff
+mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --check --diff
+mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --diff       # installs, registers, verifies
+gh variable set CI_RUNNER --body big-mvp -R DaltonBuilds/big-mvp             # big-mvp jobs move to ci-01
+```
+
+- **Why a VM of its own.** big-mvp's jobs start Postgres as a `services:` container, so each runner needs the Docker socket, and with it root on its host. `ci-01` holds nothing but the runners' own credentials. It's on VLAN 60 with agents-01, because it runs agent-written code, but not on agents-01, which holds the harness's GitHub App and OpenRouter keys. ARC on homelab-prod would need privileged pods under the CIS profile's Pod Security on the prod VLAN.
+- **Runners.** `gh_runner_count` (3) services `gh-runner@ci-01-N`, user `ghrunner` (in the `docker` group), each in `/opt/actions-runner/ci-01-N` with the label `big-mvp`. They're persistent: the tool cache and pulled images stay between jobs, and `actions/checkout` cleans the workspace. The installer is the pinned `gh_runner_version` (SHA256 checked); after that each runner updates itself, as GitHub requires.
+- **Registration.** Only a runner without a `.runner` file is registered, with a one-hour token the play mints through the workstation's `gh` (signed in as a big-mvp admin). The token isn't written to the VM or the log. To re-register a runner, remove it under the repo's Settings → Actions → Runners, delete its directory on ci-01 and run the play again. The play never deregisters or deletes a runner, so lowering `gh_runner_count` leaves the extra ones to remove by hand.
+- **Disk.** `gh-runner-prune.timer` removes Docker images and build cache unused for 7 days, weekly.
+- **Ports.** A service container's published port (Postgres on 5432) bypasses UFW and is reachable from VLAN 60 while a job runs. It holds synthetic test data only.
+- **Checks.** After every run the play checks that Docker, `gh` and the prune timer are in place, each runner's service is active, and GitHub lists every runner online with the label.
+- **Jobs still on hosted runners.** big-mvp jobs whose `runs-on` is `ubuntu-latest` rather than `${{ vars.CI_RUNNER || 'ubuntu-latest' }}` still use GitHub's minutes.
 
 ## Design references
 
