@@ -96,6 +96,8 @@
     owner: root
     group: root
     mode: '0644'
+  # First check-mode run: dist/ is only predicted, so there's nowhere to download to.
+  ignore_errors: "{{ ansible_check_mode }}"
 
 # ---- registration: only runners without a .runner file ----
 
