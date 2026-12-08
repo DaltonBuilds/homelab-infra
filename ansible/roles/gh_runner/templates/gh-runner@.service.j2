@@ -14,10 +14,13 @@ WorkingDirectory={{ gh_runner_root }}/%i
 ExecStart={{ gh_runner_root }}/%i/run.sh
 Restart=always
 RestartSec=10
-# SIGTERM to run.sh, which passes it to the listener (a running job is cancelled), then
-# SIGKILL to whatever is left. Not KillMode=process: that leaves run-helper.sh and
-# Runner.Listener running after a stop, and the next start fails with "A session for this
-# runner already exists" and restarts forever.
+# Without this, run.sh runs the listener in the foreground with no trap: SIGTERM kills
+# run.sh alone and the listener is SIGKILLed before it closes its session on GitHub, so
+# the next start waits ~2 minutes on "A session for this runner already exists". With
+# it, run.sh turns SIGTERM into SIGINT for the listener and waits for it to exit.
+Environment=RUNNER_MANUALLY_TRAP_SIG=1
+# SIGTERM to run.sh (above; a running job is cancelled), then SIGKILL to whatever is left.
+# Not KillMode=process: that left run-helper.sh and Runner.Listener running after a stop.
 KillMode=mixed
 KillSignal=SIGTERM
 TimeoutStopSec=5min
