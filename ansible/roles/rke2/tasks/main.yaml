@@ -95,15 +95,10 @@
   register: rke2_audit_policy
   when: rke2_type == 'server'
 
-# helm-controller watches this directory: a change here re-applies the chart without a
-# restart.
-- name: Pre-stage the Cilium values
-  ansible.builtin.template:
-    src: rke2-cilium-config.yaml.j2
-    dest: /var/lib/rancher/rke2/server/manifests/rke2-cilium-config.yaml
-    owner: root
-    group: root
-    mode: '0600'
+# helm-controller watches this directory: a change here re-applies the chart without an
+# RKE2 restart. On a running cluster, the tasks wait for the resulting Cilium rollout.
+- name: Write the Cilium values
+  ansible.builtin.include_tasks: cilium.yaml
   when: rke2_type == 'server'
 
 - name: Read the installed RKE2 version

@@ -53,6 +53,18 @@ rke2_audit_log: /var/log/rke2/audit.log
 # routing with direct node routes needs no tunnel.
 rke2_cluster_cidr: 10.42.0.0/16
 rke2_cilium_wireguard: true
+# HOMELAB-113 (Phase 2.6): Cilium's Gateway API support. Needs the Gateway API CRDs that
+# Cilium is built against (v1.6.3 for Cilium 1.20), which homelab-gitops installs; the role
+# checks for the ones Cilium requires before turning it on.
+rke2_cilium_gateway_api: true
+rke2_gateway_api_crds:
+  - gatewayclasses.gateway.networking.k8s.io
+  - gateways.gateway.networking.k8s.io
+  - httproutes.gateway.networking.k8s.io
+  - grpcroutes.gateway.networking.k8s.io
+  - referencegrants.gateway.networking.k8s.io
+  - backendtlspolicies.gateway.networking.k8s.io
+  - tlsroutes.gateway.networking.k8s.io
 
 # verify.yaml (run on the server).
 rke2_kubectl: /var/lib/rancher/rke2/bin/kubectl

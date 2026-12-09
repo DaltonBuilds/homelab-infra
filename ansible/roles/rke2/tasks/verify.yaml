@@ -19,6 +19,8 @@
       deploys: [-n, kube-system, get, deploy, -o, json]
       kube_proxy: [-n, kube-system, get, pods, -l, component=kube-proxy, -o, name]
       bgp_crds: [get, crd, ciliumbgpclusterconfigs.cilium.io, ciliumbgppeerconfigs.cilium.io, ciliumbgpadvertisements.cilium.io, -o, name]
+      # Cilium creates GatewayClass cilium and accepts it once Gateway API is on.
+      gatewayclass: [get, gatewayclass, cilium, '-o=jsonpath={.status.conditions[?(@.type=="Accepted")].status}']
       # Pod Security "restricted" in default (the CIS profile): a privileged pod is refused.
       psa: [-n, default, run, rke2-verify-psa, --image=busybox, --dry-run=server, '--overrides={"spec":{"containers":[{"name":"rke2-verify-psa","image":"busybox","securityContext":{"privileged":true}}]}}']
   environment:
@@ -101,12 +103,14 @@
       - not rke2_cilium_wireguard or st.cilium.stdout is search('(?m)^Encryption:\s+Wireguard')
       - st.kube_proxy.stdout | trim == ''
       - st.bgp_crds.rc == 0
+      - not rke2_cilium_gateway_api or st.gatewayclass.stdout == 'True'
       - "'cilium-operator' in rke2_deploy_names and 'hubble-relay' in rke2_deploy_names and 'hubble-ui' in rke2_deploy_names"
       - rke2_deploys_unavailable == []
     fail_msg: >-
       Cilium differs: see `cilium-dbg status` on a node. Unavailable deployments:
       {{ rke2_deploys_unavailable }}; kube-proxy pods: {{ st.kube_proxy.stdout_lines }};
-      BGP CRDs rc {{ st.bgp_crds.rc }}.
+      BGP CRDs rc {{ st.bgp_crds.rc }}; GatewayClass cilium Accepted
+      '{{ st.gatewayclass.stdout }}' {{ st.gatewayclass.stderr | trim }}.
   vars:
     st: "{{ rke2_st }}"
     n: "{{ rke2_nodes_ready | length }}"
