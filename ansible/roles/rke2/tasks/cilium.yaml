@@ -1,0 +1,109 @@
+---
+# Runs on the server. Writes Cilium's Helm values, which RKE2's helm-controller applies.
+# Before the first start the file is just staged. On a running cluster a change is a Helm
+# upgrade of rke2-cilium: with rollOutCiliumPods and operator.rollOutPods, the agents restart
+# one node at a time when cilium-config changes. This waits until the upgrade and the
+# rollout have finished, so the next task or play never runs mid-rollout.
+
+- name: Check for a running cluster
+  ansible.builtin.stat:
+    path: /etc/rancher/rke2/rke2.yaml
+  register: rke2_cilium_kubeconfig
+
+- name: Prepare for a change on a running cluster
+  when: rke2_cilium_kubeconfig.stat.exists
+  environment:
+    KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+  block:
+    # Cilium's operator looks for these only when it starts and turns Gateway API off if
+    # any is missing. homelab-gitops infrastructure/controllers/gateway-api installs them.
+    - name: Read the Gateway API CRDs
+      ansible.builtin.command:
+        argv: "{{ [rke2_kubectl, 'get', 'crd', '-o', 'name'] + rke2_gateway_api_crds }}"
+      register: rke2_gateway_api_crds_found
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: rke2_cilium_gateway_api | bool
+
+    - name: Require the Gateway API CRDs before turning Gateway API on
+      ansible.builtin.assert:
+        that:
+          - rke2_gateway_api_crds_found.rc == 0
+        fail_msg: >-
+          Missing Gateway API CRDs ({{ rke2_gateway_api_crds_found.stderr | trim }}). Let Flux
+          install them (homelab-gitops infrastructure/controllers/gateway-api) first.
+        quiet: true
+      when: rke2_cilium_gateway_api | bool
+
+    - name: Read the rke2-cilium Helm release revision
+      ansible.builtin.command:
+        argv:
+          - "{{ rke2_kubectl }}"
+          - -n
+          - kube-system
+          - get
+          - secret
+          - -l
+          - owner=helm,name=rke2-cilium
+          - -o
+          - jsonpath={range .items[*]}{.metadata.labels.version}{"\n"}{end}
+      register: rke2_cilium_revision_before
+      changed_when: false
+      check_mode: false
+
+- name: Write the Cilium values
+  ansible.builtin.template:
+    src: rke2-cilium-config.yaml.j2
+    dest: /var/lib/rancher/rke2/server/manifests/rke2-cilium-config.yaml
+    owner: root
+    group: root
+    mode: '0600'
+  register: rke2_cilium_values
+
+- name: Wait for the Cilium change to roll out
+  when:
+    - rke2_cilium_kubeconfig.stat.exists
+    - rke2_cilium_values is changed
+    - not ansible_check_mode
+  environment:
+    KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+  vars:
+    revision_before: "{{ rke2_cilium_revision_before.stdout_lines | map('int') | max | default(0) }}"
+  block:
+    # helm-controller runs a helm-install job for the new values. Its release secret
+    # carries the revision and, once the upgrade is through, status=deployed.
+    - name: Wait for helm-controller to upgrade rke2-cilium
+      ansible.builtin.command:
+        argv:
+          - "{{ rke2_kubectl }}"
+          - -n
+          - kube-system
+          - get
+          - secret
+          - -l
+          - owner=helm,name=rke2-cilium,status=deployed
+          - -o
+          - jsonpath={.items[*].metadata.labels.version}
+      register: rke2_cilium_revision_after
+      until: >-
+        rke2_cilium_revision_after.stdout | trim | length > 0
+        and rke2_cilium_revision_after.stdout.split() | map('int') | max > revision_before | int
+      retries: 60
+      delay: 10
+      changed_when: false
+
+    - name: Wait for the Cilium operator and agents to finish restarting
+      ansible.builtin.command:
+        argv:
+          - "{{ rke2_kubectl }}"
+          - -n
+          - kube-system
+          - rollout
+          - status
+          - "{{ item }}"
+          - --timeout=20m
+      loop:
+        - deployment/cilium-operator
+        - daemonset/cilium
+      changed_when: false

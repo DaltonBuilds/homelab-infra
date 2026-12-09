@@ -22,9 +22,24 @@ spec:
     bpf:
       masquerade: true
 
-    # Enabled with no peers; peering and LB pools come with 2.1 (HOMELAB-103).
+    # Peering and LB pools are in homelab-gitops infrastructure/configs/cilium-lb (2.1).
     bgpControlPlane:
       enabled: true
+{% if rke2_cilium_gateway_api %}
+
+    # Gateway API (HOMELAB-113): Cilium's Envoy serves Gateways of class cilium, which the
+    # operator creates. The CRDs come first, from homelab-gitops; the operator looks for
+    # them only when it starts.
+    gatewayAPI:
+      enabled: true
+{% endif %}
+
+    # A change to cilium-config restarts the agents and operator by itself, one node at a
+    # time (the chart's default is two of the four). The role waits for the rollout.
+    rollOutCiliumPods: true
+    updateStrategy:
+      rollingUpdate:
+        maxUnavailable: 1
 
 {% if rke2_cilium_wireguard %}
     # Pod-to-pod traffic between nodes over WireGuard (decision on HOMELAB-92).
@@ -47,5 +62,6 @@ spec:
     # exists. The chart's default list lacks CriticalAddonsOnly.
     operator:
       replicas: 2
+      rollOutPods: true
       tolerations:
         - operator: Exists
