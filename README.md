@@ -415,12 +415,13 @@ It finds the active node through the unauthenticated `sys/leader`, then does eve
 4. Imports the chain.
 5. Names the issuers `homelab-intermediate-2026` (the default) and `homelab-root`.
 6. Sets templated AIA/CRL/OCSP URLs on `https://vault.homelab.internal:8200/v1/pki_int` and turns on auto-tidy.
-7. Writes both roles:
+7. Writes the roles:
 
 | Role | Issues | TTL | Stored |
 |---|---|---|---|
-| `internal-services` | `homelab.internal`, `svc.cluster.local` and subdomains | 24h | no (`no_store`) |
+| `internal-services` | `homelab.internal`, `svc.cluster.local` and subdomains; no policy grants it, so only the root token issues | 24h | no (`no_store`) |
 | `openbao-listener` | exactly `vault[-0N].homelab.internal`, `localhost`; IPs `127.0.0.1`, `.20`–`.22`; server + client | 30d | yes |
+| `homelab-prod-ingress` | subdomains of `prod.homelab.internal`, including `*.prod.homelab.internal`; no IPs; ECDSA P-256 only; server auth only. cert-manager on homelab-prod signs with it ([HOMELAB-111](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-111)) | 7d | no (`no_store`) |
 
 Re-running changes nothing: it reuses the mount, an existing intermediate key (so an aborted run leaves no orphan keys), and a committed certificate whose key matches. If the issuer is already imported, it doesn't sign again.
 
@@ -430,7 +431,8 @@ Re-running changes nothing: it reuses the mount, an existing intermediate key (s
 - auto-tidy is on, and no `pki_root` mount exists;
 - each role issues a P-256 certificate that chains to the root, with the right TTL and SANs;
 - `internal-services` stores nothing;
-- `openbao-listener` stores its certificates (the test one is revoked straight away) and refuses names and IPs outside its list.
+- `openbao-listener` stores its certificates (the test one is revoked straight away) and refuses names and IPs outside its list;
+- `homelab-prod-ingress` issues the wildcard, stores nothing, sets server auth only, and refuses `vault.homelab.internal`, `vault-01.homelab.internal`, a vault name as a SAN, `grafana.homelab.internal`, the bare `prod.homelab.internal` and an IP SAN.
 
 It ends by printing the issuer IDs and the intermediate's metadata for the ticket.
 
@@ -608,7 +610,7 @@ We chose a dedicated reviewer over the client's-own-JWT mode. In that mode, the 
 | `cert-manager` | `cert-manager/cert-manager` | `vault://openbao-internal` | `cert-manager-homelab-prod` | `pki_int/sign/homelab-prod-ingress` only |
 
 - **Bindings.** Each role takes exactly one ServiceAccount name, one namespace and one audience. Tokens last 1h (no renewal past that) and work only from `192.168.50.0/24` (`K8S_CIDRS`), because Cilium masquerades pod traffic to OpenBao to the node's address.
-- **What consumers must set.** ESO's ClusterSecretStore (2.3) uses `serviceAccountRef` with `audiences: [openbao]`. cert-manager's ClusterIssuer (2.4) must be named `openbao-internal`, because cert-manager mints `vault://<issuer>` tokens for a ClusterIssuer. The PKI role `homelab-prod-ingress` doesn't exist until HOMELAB-111 adds it to `pki/openbao-pki.sh`.
+- **What consumers must set.** ESO's ClusterSecretStore (2.3) uses `serviceAccountRef` with `audiences: [openbao]`. cert-manager's ClusterIssuer (2.4) must be named `openbao-internal`, because cert-manager mints `vault://<issuer>` tokens for a ClusterIssuer. The PKI role `homelab-prod-ingress` comes from `pki/openbao-pki.sh apply` (HOMELAB-111).
 - **Backend config.** `kubernetes_host` is the control-plane IP, which the API certificate carries. `disable_local_ca_jwt=true`, because OpenBao runs outside the cluster. The issuer isn't set: the TokenReview already proves a JWT came from this cluster. The RKE2 issuer is `https://kubernetes.default.svc.cluster.local`.
 - **What `check` proves.** It runs five restricted pods (image `quay.io/openbao/openbao:2.6.5`, pinned by digest) that log in through `https://vault.homelab.internal:8200`.
   - The right ServiceAccount, namespace and audience get a token whose policies are exactly `default` plus the role's own. Its TTL is at most 1h and its capabilities are as in the table above.
@@ -627,6 +629,16 @@ ESO itself, its `ClusterSecretStore/openbao` and the KV path convention live in 
 - A second random value reaches the Secret within the 15s refresh interval plus 15s slack (`REFRESH`, `SLACK`). The script reports how long it took.
 - An `ExternalSecret` for `secret/terraform/canary` goes `Ready=False` (`SecretSyncedError`) and creates no Secret. ESO's controller log must show OpenBao's `403 permission denied` for it. ESO 2.x keeps provider errors out of the status and Events, which say only "could not get secret data from provider", so when an app's secret won't sync, read the log: `kubectl -n external-secrets logs deploy/external-secrets | grep <name>`.
 - Values are compared as SHA-256 hashes and never printed. The script deletes the namespace and the smoke path at the end.
+
+### cert-manager check
+
+cert-manager and `ClusterIssuer/openbao-internal` live in homelab-gitops (`infrastructure/*/cert-manager`, README "Certificates"; [HOMELAB-111](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-111)). The issuer signs with `pki_int/sign/homelab-prod-ingress`, so `pki/openbao-pki.sh apply` must have written that role first. `openbao/cert-manager-check.sh` tests the whole path. It needs only kubectl, so it works over Tailscale too:
+
+- cert-manager's HelmRelease and the issuer are Ready, and the issuer's `caBundle` is `pki/homelab-root-ca.crt`.
+- In a scratch namespace `cert-manager-check`, a Certificate for `check.prod.homelab.internal` and `*.prod.homelab.internal` (ECDSA P-256, `duration: 1h`, `renewBefore: 58m`) is issued. Its leaf chains to the committed root through the committed intermediate, `tls.crt` carries the intermediate, and the SANs and lifetime are right.
+- cert-manager renews it on its own about two minutes later (`RENEW_TIMEOUT`, default 300s). The new revision has a new serial and a new key and chains to the root.
+- Certificates for `vault.homelab.internal`, for `grafana.homelab.internal` and with an RSA key all fail at the CertificateRequest with OpenBao's reason, and no Secret is written.
+- Only `tls.crt` is read, never a key. The script deletes the namespace at the end.
 
 ## OpenTofu
 
