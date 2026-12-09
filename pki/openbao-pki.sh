@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # HOMELAB-54/55: the OpenBao intermediate CA, its issuance roles and PKI hygiene (Phase 0.7c),
-# and the nodes' listener certificates (Phase 0.7d).
+# and the nodes' listener certificates (Phase 0.7d). HOMELAB-111 (Phase 2.4) adds the
+# homelab-prod-ingress role, which cert-manager on homelab-prod signs with.
 #
 #   pki/openbao-pki.sh apply              mount pki_int, have the root sign its CSR, name the
-#                                         issuers, set URLs and auto-tidy, write both roles, then check
-#   pki/openbao-pki.sh check              report what exists and test issuance from both roles
+#                                         issuers, set URLs and auto-tidy, write the roles, then check
+#   pki/openbao-pki.sh check              report what exists and test issuance from every role
 #   pki/openbao-pki.sh listener [node..]  issue each node's listener certificate on that node
 #   pki/openbao-pki.sh step-down          make the active node hand over to a standby
 #   pki/openbao-pki.sh agent-auth [node..] cert auth for OpenBao Agent's renewal (0.7e): mount,
@@ -34,6 +35,13 @@ CLUSTER_PATH="https://vault.homelab.internal:8200/v1/$MOUNT"
 LISTENER_IPS_CIDR="127.0.0.1/32,192.168.40.20/32,192.168.40.21/32,192.168.40.22/32"
 LISTENER_DOMAINS="vault.homelab.internal,vault-01.homelab.internal,vault-02.homelab.internal,vault-03.homelab.internal,localhost"
 SERVICE_DOMAINS="homelab.internal,svc.cluster.local,homelab-prod.homelab.internal,homelab-dev.homelab.internal,mgmt.homelab.internal"
+# homelab-prod's Gateway and app certificates, signed for cert-manager (ClusterIssuer
+# openbao-internal; policy openbao/policies/cert-manager-homelab-prod.hcl). Subdomains and
+# the wildcard only, so nothing under vault*.homelab.internal or elsewhere in the zone.
+PROD_INGRESS_DOMAIN="prod.homelab.internal"
+# cert-manager renews at two thirds of the lifetime, which leaves OpenBao about 2 days to be
+# down before a certificate expires. A Certificate asking for longer is capped at this.
+PROD_INGRESS_TTL_HOURS=168
 # The listener certificate: cert, chain and key in one file the server reads for both halves.
 LISTENER_DIR="${OPENBAO_LISTENER_DIR:-/etc/openbao/tls}"   # overridable for tests
 LISTENER_FILE="$LISTENER_DIR/listener.pem"
@@ -202,8 +210,9 @@ configure() {
     tidy_expired_issuers=true >/dev/null
   say "ok      cluster URLs, templated AIA/CRL/OCSP, auto-tidy"
 
-  # Service certificates from Tier 2 on. no_store: under 30 days, expiry is the revocation.
-  # Tier 2 splits this per consumer and excludes vault*.homelab.internal.
+  # Service certificates with no consumer of their own yet. No policy grants it: only the
+  # root token issues from it. no_store: under 30 days, expiry is the revocation. Each
+  # consumer gets its own narrower role, like homelab-prod-ingress below.
   bao_ write "$MOUNT/roles/internal-services" issuer_ref=default \
     key_type=ec key_bits=256 key_usage=DigitalSignature \
     allowed_domains="$SERVICE_DOMAINS" allow_subdomains=true require_cn=false \
@@ -216,7 +225,16 @@ configure() {
     allow_glob_domains=false allow_wildcard_certificates=false allow_localhost=true \
     allow_ip_sans=true allowed_ip_sans_cidr="$LISTENER_IPS_CIDR" \
     ttl=720h max_ttl=720h no_store=false >/dev/null
-  say "ok      roles internal-services, openbao-listener"
+  # homelab-prod's Gateway and apps, through cert-manager (HOMELAB-111). cert-manager makes
+  # the key and sends a CSR to sign/, so the key never leaves the cluster. Server auth only.
+  # require_cn=false: a Gateway's Certificate names its hosts in dnsNames and has no CN.
+  bao_ write "$MOUNT/roles/homelab-prod-ingress" issuer_ref=default \
+    key_type=ec key_bits=256 key_usage=DigitalSignature server_flag=true client_flag=false \
+    allowed_domains="$PROD_INGRESS_DOMAIN" allow_bare_domains=false allow_subdomains=true \
+    allow_glob_domains=false allow_wildcard_certificates=true allow_localhost=false \
+    allow_ip_sans=false enforce_hostnames=true require_cn=false \
+    ttl="${PROD_INGRESS_TTL_HOURS}h" max_ttl="${PROD_INGRESS_TTL_HOURS}h" no_store=true >/dev/null
+  say "ok      roles internal-services, openbao-listener, homelab-prod-ingress"
 }
 
 # Issue a test certificate and check it on the workstation. Only the certificate field
@@ -239,16 +257,16 @@ test_issue() {
 }
 
 refused() {
-  local what="$1"
-  shift
-  if bao_ write -field=serial_number "$MOUNT/issue/openbao-listener" "$@" >/dev/null 2>&1; then
-    die "openbao-listener issued $what; it must refuse"
+  local role="$1" what="$2"
+  shift 2
+  if bao_ write -field=serial_number "$MOUNT/issue/$role" "$@" >/dev/null 2>&1; then
+    die "$role issued $what; it must refuse"
   fi
-  say "ok      openbao-listener refuses $what"
+  say "ok      $role refuses $what"
 }
 
 check() {
-  local serial int_fp
+  local serial int_fp cert
   [[ -f "$INT_CERT" ]] || die "$INT_CERT not found; run apply"
   int_fp="$(fingerprint <"$INT_CERT")"
   [[ "$(bao_ read -field=certificate "$MOUNT/issuer/default" | fingerprint)" == "$int_fp" ]] \
@@ -268,8 +286,24 @@ check() {
   bao_ read "$MOUNT/cert/$serial" >/dev/null 2>&1 || die "openbao-listener did not store its certificate"
   bao_ write "$MOUNT/revoke" serial_number="$serial" >/dev/null
   say "ok      openbao-listener stores its certificates; revoked the test one ($serial)"
-  refused "a name outside its list" common_name=evil.homelab.internal
-  refused "an IP outside its list" common_name=vault-01.homelab.internal ip_sans=192.168.40.99
+  refused openbao-listener "a name outside its list" common_name=evil.homelab.internal
+  refused openbao-listener "an IP outside its list" common_name=vault-01.homelab.internal ip_sans=192.168.40.99
+
+  # The wildcard, as the Gateway will ask for it. issue/ makes the key in OpenBao, which only
+  # the test does; cert-manager uses sign/.
+  serial="$(test_issue homelab-prod-ingress "$PROD_INGRESS_TTL_HOURS" \
+    common_name=pki-check.prod.homelab.internal alt_names="*.prod.homelab.internal")"
+  ! bao_ read "$MOUNT/cert/$serial" >/dev/null 2>&1 || die "homelab-prod-ingress stored its certificate; no_store is off"
+  cert="$(bao_ write -field=certificate "$MOUNT/issue/homelab-prod-ingress" common_name=pki-check.prod.homelab.internal)"
+  [[ "$(printf '%s\n' "$cert" | openssl x509 -noout -ext extendedKeyUsage | tail -n +2 | sed 's/^ *//')" == "TLS Web Server Authentication" ]] \
+    || die "homelab-prod-ingress: extended key usage isn't server auth alone"
+  say "ok      homelab-prod-ingress stores nothing (no_store); server auth only"
+  refused homelab-prod-ingress "vault.homelab.internal" common_name=vault.homelab.internal
+  refused homelab-prod-ingress "vault-01.homelab.internal" common_name=vault-01.homelab.internal
+  refused homelab-prod-ingress "a vault name as a SAN" common_name=app.prod.homelab.internal alt_names=vault.homelab.internal
+  refused homelab-prod-ingress "a name outside $PROD_INGRESS_DOMAIN" common_name=grafana.homelab.internal
+  refused homelab-prod-ingress "the bare $PROD_INGRESS_DOMAIN" common_name="$PROD_INGRESS_DOMAIN"
+  refused homelab-prod-ingress "an IP SAN" common_name=app.prod.homelab.internal ip_sans=192.168.50.240
 
   say ""
   say "Record on HOMELAB-54 (all public):"
