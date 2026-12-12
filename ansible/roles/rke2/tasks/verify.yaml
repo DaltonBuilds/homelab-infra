@@ -1,7 +1,7 @@
 ---
 # Read-only acceptance checks for HOMELAB-93/94, run on the server. rke2.yaml runs them
 # after converging; rke2-verify.yaml runs them on demand. The DNS check starts and removes
-# one short-lived pod in default; nothing else changes.
+# one short-lived pod in default, and so does the signal check; nothing else changes.
 - name: Read cluster state
   ansible.builtin.command:
     argv: "{{ [rke2_kubectl] + item.value }}"
@@ -40,6 +40,26 @@
     k wait pod/rke2-verify-dns --for=jsonpath='{.status.phase}'=Succeeded --timeout=120s >/dev/null
     k logs rke2-verify-dns
   register: rke2_dns
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  environment:
+    KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+
+# HOMELAB-115: a process in a container signals its own child. Fails while containers run
+# under a stacked AppArmor label that the containerd profile doesn't match (tasks/apparmor.yaml).
+- name: Signal a process inside a container
+  ansible.builtin.shell: |
+    set -eu
+    k() { {{ rke2_kubectl }} -n default "$@"; }
+    k delete pod rke2-verify-signal --ignore-not-found --wait >/dev/null
+    trap 'k delete pod rke2-verify-signal --ignore-not-found --wait=false >/dev/null' EXIT
+    k apply -f - >/dev/null <<'POD'
+    {{ rke2_verify_signal_pod | to_json }}
+    POD
+    k wait pod/rke2-verify-signal --for=jsonpath='{.status.phase}'=Succeeded --timeout=120s >/dev/null
+    k logs rke2-verify-signal
+  register: rke2_signal
   changed_when: false
   failed_when: false
   check_mode: false
@@ -115,10 +135,11 @@
     st: "{{ rke2_st }}"
     n: "{{ rke2_nodes_ready | length }}"
 
-- name: Verify DNS, Pod Security, secrets encryption and the audit log
+- name: Verify DNS, signals, Pod Security, secrets encryption and the audit log
   ansible.builtin.assert:
     that:
       - rke2_dns.rc == 0
+      - rke2_signal.rc == 0 and rke2_signal.stdout is search('(?m)^signal-ok$')
       # The kubernetes Service is 10.43.0.1; the resolver itself is 10.43.0.10.
       - rke2_dns.stdout is search('(?m)^Address:\s*10\.43\.0\.1$')
       - st.psa.rc != 0
@@ -127,7 +148,8 @@
       - hst.audit.rc == 0 and hst.audit.stdout | int > 0
       - hst.version.stdout is search('rke2 version ' ~ (rke2_version | regex_escape) ~ ' ')
     fail_msg: >-
-      DNS (rc {{ rke2_dns.rc }}: {{ rke2_dns.stderr | default('') }}), Pod Security (rc {{ st.psa.rc }}), secrets
+      DNS (rc {{ rke2_dns.rc }}: {{ rke2_dns.stderr | default('') }}), signals in a container
+      (rc {{ rke2_signal.rc }}: {{ rke2_signal.stdout | default('') }}), Pod Security (rc {{ st.psa.rc }}), secrets
       encryption, the audit log or the RKE2 version differs on {{ inventory_hostname }}.
   vars:
     st: "{{ rke2_st }}"
