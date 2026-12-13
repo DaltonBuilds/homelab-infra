@@ -1,0 +1,53 @@
+---
+# HOMELAB-115. Ubuntu 26.04 sets kernel.apparmor_restrict_unprivileged_unconfined=1. The
+# kernel then stacks containerd's container profile with "unconfined", and containers run as
+# cri-containerd.apparmor.d//&unconfined. The profile in RKE2's containerd (2.3.7-k3s1)
+# grants signals and ptrace only to its unstacked name, so no process in a container can
+# signal another: Postgres (CloudNativePG) can't even start. containerd 2.4.3 fixes the
+# profile (containerd#14487); k3s-io/k3s#15079 takes it in RKE2's next release cycle.
+#
+# Until then, rke2_apparmor_unrestrict_unconfined turns the restriction off. Containers keep
+# containerd's profile, just unstacked, as on Ubuntu 24.04. Containers started before the
+# change keep the stacked label until they're recreated. No RKE2 restart, no reboot.
+# Runs alone, with no OpenBao token: -m include_role -a 'name=rke2 tasks_from=apparmor'.
+
+- name: Turn off the unconfined restriction (temporary, until containerd has the fix)
+  ansible.builtin.copy:
+    content: |
+      # Managed by homelab-infra rke2 (HOMELAB-115). Temporary: remove when RKE2's
+      # containerd carries containerd#14487 (2.4.3 or a backport).
+      kernel.apparmor_restrict_unprivileged_unconfined = 0
+    dest: /etc/sysctl.d/60-rke2-apparmor.conf
+    owner: root
+    group: root
+    mode: '0644'
+  register: rke2_apparmor_sysctl
+  when: rke2_apparmor_unrestrict_unconfined | bool
+
+- name: Restore Ubuntu's default for the unconfined restriction
+  ansible.builtin.file:
+    path: /etc/sysctl.d/60-rke2-apparmor.conf
+    state: absent
+  register: rke2_apparmor_sysctl_removed
+  when: not rke2_apparmor_unrestrict_unconfined | bool
+
+- name: Apply the setting now
+  ansible.builtin.command: /usr/sbin/sysctl --system
+  when: rke2_apparmor_sysctl is changed or rke2_apparmor_sysctl_removed is changed
+  changed_when: true
+
+- name: Read the unconfined restriction
+  ansible.builtin.command: /usr/sbin/sysctl -n kernel.apparmor_restrict_unprivileged_unconfined
+  register: rke2_apparmor_restrict
+  changed_when: false
+  check_mode: false
+
+- name: Check the unconfined restriction
+  ansible.builtin.assert:
+    that:
+      - rke2_apparmor_restrict.stdout | trim == ('0' if rke2_apparmor_unrestrict_unconfined | bool else '1')
+    fail_msg: >-
+      kernel.apparmor_restrict_unprivileged_unconfined is {{ rke2_apparmor_restrict.stdout }}
+      on {{ inventory_hostname }}; another file in /etc/sysctl.d or /usr/lib/sysctl.d may set it.
+    quiet: true
+  when: not ansible_check_mode

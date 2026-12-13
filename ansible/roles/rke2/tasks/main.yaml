@@ -33,6 +33,9 @@
     quiet: true
   no_log: true
 
+- name: Let processes in a container signal each other (Ubuntu 26.04 AppArmor)
+  ansible.builtin.include_tasks: apparmor.yaml
+
 # kubelet runs with protect-kernel-defaults under the CIS profile and won't start unless
 # these hold. The same values as RKE2's own rke2-cis-sysctl.conf.
 - name: Set the CIS kernel parameters

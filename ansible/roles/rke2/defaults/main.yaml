@@ -66,6 +66,12 @@ rke2_gateway_api_crds:
   - backendtlspolicies.gateway.networking.k8s.io
   - tlsroutes.gateway.networking.k8s.io
 
+# HOMELAB-115: Ubuntu 26.04 stacks containerd's AppArmor profile, and RKE2's containerd
+# (2.3.7-k3s1) then denies signals between processes in a container (tasks/apparmor.yaml).
+# Temporary: set false once rke2_version bundles a containerd with containerd#14487 (2.4.3
+# or a backport); verify.yaml's signal check must still pass.
+rke2_apparmor_unrestrict_unconfined: true
+
 # verify.yaml (run on the server).
 rke2_kubectl: /var/lib/rancher/rke2/bin/kubectl
 rke2_expected_nodes: "{{ groups['homelab_prod'] }}"
@@ -87,6 +93,27 @@ rke2_verify_dns_pod:
       - name: nslookup
         image: "{{ rke2_verify_image }}"
         args: [nslookup, kubernetes.default.svc.cluster.local]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+# A process in a container must be able to signal its own child (tasks/apparmor.yaml).
+rke2_verify_signal_pod:
+  apiVersion: v1
+  kind: Pod
+  metadata:
+    name: rke2-verify-signal
+  spec:
+    restartPolicy: Never
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      seccompProfile:
+        type: RuntimeDefault
+    containers:
+      - name: signal
+        image: "{{ rke2_verify_image }}"
+        args: [sh, -c, 'sleep 30 & kill $! && echo signal-ok']
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
