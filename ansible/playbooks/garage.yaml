@@ -4,6 +4,30 @@
 #   openbao/with-approle.sh ansible -- mise exec -- ansible-playbook ansible/playbooks/garage.yaml
 # First: pve-guest-assets.yaml (pve-07), tofu/tofu.sh storage apply, the UniFi DNS record
 # (unifi/dns-records.md), pki/openbao-pki.sh apply (ACME) and the secrets (README, Garage).
+
+# The key is read over the verified SSH session to pve-07, so trusting it keeps the chain
+# of verified host keys intact. It replaces a stale key left by an earlier guest.
+- name: Trust garage-01's SSH host key
+  hosts: pve-07
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    garage_guest_id: 131
+    garage_address: "{{ hostvars['garage-01'].ansible_host }}"
+  tasks:
+    - name: Read the container's SSH host key
+      ansible.builtin.command: /usr/sbin/pct exec {{ garage_guest_id }} -- /bin/cat /etc/ssh/ssh_host_ed25519_key.pub
+      register: garage_host_key
+      changed_when: false
+      check_mode: false
+
+    - name: Trust the container's host key on the workstation
+      ansible.builtin.known_hosts:
+        name: "{{ garage_address }}"
+        key: "{{ garage_address }} {{ garage_host_key.stdout.split()[:2] | join(' ') }}"
+        state: present
+      delegate_to: localhost
+
 - name: Garage
   hosts: garage
   gather_facts: false
