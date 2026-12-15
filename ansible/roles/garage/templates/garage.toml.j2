@@ -1,0 +1,26 @@
+# {{ ansible_managed }}
+# HOMELAB-128: single-node Garage. RPC, S3 and admin listen on localhost only; Caddy
+# serves S3 on 443 with TLS. Secrets are files, readable by the garage user alone.
+replication_factor = 1
+consistency_mode = "consistent"
+
+metadata_dir = "{{ garage_root }}/meta"
+data_dir = "{{ garage_root }}/data"
+metadata_snapshots_dir = "{{ garage_root }}/snapshots"
+db_engine = "{{ garage_db_engine }}"
+metadata_fsync = true
+data_fsync = true
+metadata_auto_snapshot_interval = "6h"
+compression_level = 1
+
+rpc_bind_addr = "127.0.0.1:3901"
+rpc_public_addr = "127.0.0.1:3901"
+rpc_secret_file = "/etc/garage/rpc_secret"
+
+[s3_api]
+api_bind_addr = "127.0.0.1:3900"
+s3_region = "{{ garage_region }}"
+
+[admin]
+api_bind_addr = "127.0.0.1:3903"
+admin_token_file = "/etc/garage/admin_token"

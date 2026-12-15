@@ -21,6 +21,7 @@ it in the same pull request as any record you add, change or delete there.
 | `vault-01.homelab.internal` | A | `192.168.40.20` | OpenBao nodes; listener certificate names |
 | `vault-02.homelab.internal` | A | `192.168.40.21` | |
 | `vault-03.homelab.internal` | A | `192.168.40.22` | |
+| `garage.homelab.internal` | A | `192.168.40.53` | Garage S3 on garage-01 (HOMELAB-128), TLS from Caddy. Also the ACME http-01 name: OpenBao resolves it to fetch the challenge |
 | `*.prod.homelab.internal` | A | `192.168.50.240` | homelab-prod apps through the Gateway (2.6). `.240` is held out of the general LB pool for it (homelab-gitops `infrastructure/configs/cilium-lb/`) |
 
 UniFi's wildcard also matches deeper names (`a.b.prod.homelab.internal`), unlike a

@@ -9,7 +9,12 @@
 - name: Name the parts of the spec
   ansible.builtin.set_fact:
     pve_guest_assets_defaults: "{{ pve_guest_assets_spec.defaults }}"
-    pve_guest_assets_here: "{{ pve_guest_assets_spec.guests | dict2items | selectattr('value.node', 'equalto', inventory_hostname) | list }}"
+    pve_guest_assets_here: "{{ pve_guest_assets_on_node | rejectattr('value.kind', 'defined') | list + pve_guest_assets_on_node | selectattr('value.kind', 'defined') | rejectattr('value.kind', 'equalto', 'lxc') | list }}"
+    # HOMELAB-128: containers need only their template; VMs need the image and snippets.
+    pve_guest_assets_containers_here: "{{ pve_guest_assets_on_node | selectattr('value.kind', 'defined') | selectattr('value.kind', 'equalto', 'lxc') | list }}"
+    pve_guest_assets_any_container: "{{ pve_guest_assets_spec.guests | dict2items | selectattr('value.kind', 'defined') | selectattr('value.kind', 'equalto', 'lxc') | list | length > 0 }}"
+  vars:
+    pve_guest_assets_on_node: "{{ pve_guest_assets_spec.guests | dict2items | selectattr('value.node', 'equalto', inventory_hostname) | list }}"
 
 - name: Check the spec
   ansible.builtin.assert:
@@ -23,14 +28,15 @@
     quiet: true
   run_once: true
 
-- name: Require local storage to hold imports and snippets
+- name: Require local storage to hold imports, snippets and (for containers) templates
   ansible.builtin.command: /usr/bin/pvesh get /storage/local --output-format json
   register: pve_guest_assets_local
   changed_when: false
   check_mode: false
   failed_when: >-
     pve_guest_assets_local.rc != 0
-    or not (['import', 'snippets'] is subset((pve_guest_assets_local.stdout | from_json).content.split(',')))
+    or not ((['import', 'snippets'] + (['vztmpl'] if pve_guest_assets_any_container else []))
+            is subset((pve_guest_assets_local.stdout | from_json).content.split(',')))
   run_once: true
 
 - name: Stage the pinned cloud image
@@ -74,8 +80,19 @@
   loop_control:
     label: "{{ item.key }} ({{ item.value.address }}, {{ item.value.mac }})"
 
+- name: Stage the pinned container template
+  ansible.builtin.get_url:
+    url: "{{ pve_guest_assets_defaults.lxc_template.url }}"
+    dest: "{{ pve_guest_assets_template_dir }}/{{ pve_guest_assets_defaults.lxc_template.file }}"
+    checksum: sha512:{{ pve_guest_assets_defaults.lxc_template.sha512 }}
+    owner: root
+    group: root
+    mode: '0644'
+  when: pve_guest_assets_containers_here | length > 0
+
 - name: Note what this node holds
   ansible.builtin.debug:
     msg: >-
-      {{ (pve_guest_assets_here | map(attribute='key') | join(', ')) or 'no OpenTofu guests' }}
+      {{ ((pve_guest_assets_here + pve_guest_assets_containers_here) | map(attribute='key') | join(', '))
+         or 'no OpenTofu guests' }}
       {{- ('; image ' ~ pve_guest_assets_defaults.image.file) if pve_guest_assets_here | length > 0 else '' }}

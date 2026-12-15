@@ -1,0 +1,11 @@
+---
+# HOMELAB-128: scheduled ZFS snapshots of one guest volume on a PVE host, named @auto-* and
+# pruned after the retention. Manual snapshots are never touched. First use: garage-01's
+# data mount point on pve-07, so a backup deleted through S3 (a compromised key, a bad
+# retention setting) can still be recovered from the host.
+zfs_snapshots_name: garage
+# Guest ID and mount point path (tofu/guests.yaml); the dataset is found from pct config.
+zfs_snapshots_guest_id: 131
+zfs_snapshots_mount_path: /var/lib/garage
+zfs_snapshots_calendar: "*-*-* 00/6:30:00"
+zfs_snapshots_retention_days: 14

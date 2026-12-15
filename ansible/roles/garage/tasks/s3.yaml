@@ -1,0 +1,75 @@
+---
+# HOMELAB-128: Garage's admin API on localhost. Every call carries the admin token, so the
+# calls aren't logged; the assertions after them say what went wrong.
+- name: Wait for the admin API
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/v2/GetClusterStatus"
+    headers:
+      Authorization: Bearer {{ garage_secrets.admin_token }}
+  register: garage_status
+  until: garage_status.status == 200
+  retries: 15
+  delay: 2
+  no_log: true
+
+- name: Read the layout
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/v2/GetClusterLayout"
+    headers:
+      Authorization: Bearer {{ garage_secrets.admin_token }}
+  register: garage_layout
+  no_log: true
+
+- name: Name this node
+  ansible.builtin.set_fact:
+    garage_node_id: "{{ garage_status.json.nodes | selectattr('isUp') | map(attribute='id') | first }}"
+    garage_layout_roles: "{{ garage_layout.json.roles }}"
+    garage_layout_version: "{{ garage_layout.json.version }}"
+
+- name: Refuse a layout that isn't this one node
+  ansible.builtin.assert:
+    that:
+      - garage_layout_roles | length == 0
+        or (garage_layout_roles | length == 1 and garage_layout_roles[0].id == garage_node_id)
+    fail_msg: >-
+      Garage's layout (version {{ garage_layout_version }}) holds
+      {{ garage_layout_roles | map(attribute='id') | list }}, not just this node
+      {{ garage_node_id }}. Inspect it with `garage layout show`; the role won't change it.
+
+- name: Assign this node its role
+  when: garage_layout_roles | length == 0
+  block:
+    - name: Stage the node's zone and capacity
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/UpdateClusterLayout"
+        method: POST
+        headers:
+          Authorization: Bearer {{ garage_secrets.admin_token }}
+        body_format: json
+        body:
+          roles:
+            - id: "{{ garage_node_id }}"
+              zone: "{{ garage_zone }}"
+              capacity: "{{ garage_capacity_bytes | int }}"
+              tags: [garage-01]
+      no_log: true
+      changed_when: true
+
+    - name: Apply the layout
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/ApplyClusterLayout"
+        method: POST
+        headers:
+          Authorization: Bearer {{ garage_secrets.admin_token }}
+        body_format: json
+        body:
+          version: "{{ garage_layout_version | int + 1 }}"
+      no_log: true
+      changed_when: true
+
+- name: Create each bucket and its key, and grant the key its bucket
+  ansible.builtin.include_tasks: bucket.yaml
+  loop: "{{ garage_buckets }}"
+  loop_control:
+    loop_var: garage_bucket
+    label: "{{ garage_bucket.name }} ({{ garage_bucket.key_id }})"

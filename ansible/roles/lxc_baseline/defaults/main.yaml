@@ -1,0 +1,18 @@
+---
+# HOMELAB-128: the baseline for OpenTofu's unprivileged LXCs (`kind: lxc` in tofu/guests.yaml).
+# vm_baseline doesn't fit a container: swap, the clock and kernel settings belong to the host,
+# and root is the only login (the template has no other user), so root keeps key-only SSH.
+lxc_baseline_timezone: America/Denver
+
+# SSH from management (VLAN 40, which includes ts-router-01's SNAT address) and the
+# workstation (VLAN 10). The same sources as vm_baseline.
+lxc_baseline_ssh_sources:
+  - 192.168.40.0/24
+  - 192.168.10.0/24
+
+lxc_baseline_root_ca_name: homelab-root-ca
+lxc_baseline_root_ca_src: "{{ playbook_dir }}/../../pki/homelab-root-ca.crt"
+
+# Host firewall (nftables in the container's own network namespace): SSH from the sources
+# above plus these rules, default deny inbound. Each item: {port, proto, from, comment}.
+lxc_baseline_firewall_rules: []

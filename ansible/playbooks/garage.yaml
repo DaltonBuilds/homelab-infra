@@ -1,0 +1,35 @@
+---
+# HOMELAB-128 (Phase 1.7b, ADR-015): Garage S3 on garage-01, then ZFS snapshots of its data
+# on pve-07, then the checks. Reads secrets from OpenBao, so run it on VLAN 10:
+#   openbao/with-approle.sh ansible -- mise exec -- ansible-playbook ansible/playbooks/garage.yaml
+# First: pve-guest-assets.yaml (pve-07), tofu/tofu.sh storage apply, the UniFi DNS record
+# (unifi/dns-records.md), pki/openbao-pki.sh apply (ACME) and the secrets (README, Garage).
+- name: Garage
+  hosts: garage
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Apply the LXC baseline
+      ansible.builtin.import_role:
+        name: lxc_baseline
+
+    - name: Apply Garage
+      ansible.builtin.import_role:
+        name: garage
+
+    - name: Reload ssh and the firewall, and settle Caddy, before verifying
+      ansible.builtin.meta: flush_handlers
+
+- name: Snapshots of Garage's data on its host
+  hosts: pve-07
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Apply the snapshots
+      ansible.builtin.import_role:
+        name: zfs_snapshots
+
+# Check mode predicts changes it did not make, so post-change assertions would fail.
+- name: Verify
+  ansible.builtin.import_playbook: garage-verify.yaml
+  when: not ansible_check_mode

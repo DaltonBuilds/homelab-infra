@@ -1,0 +1,22 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# HOMELAB-128: snapshot {{ zfs_snapshots_name }} (guest {{ zfs_snapshots_guest_id }}, {{ zfs_snapshots_mount_path }}),
+# then destroy @auto-* snapshots older than {{ zfs_snapshots_retention_days }} days. Manual snapshots are never touched.
+set -eu
+dataset={{ zfs_snapshots_target }}
+retention_days={{ zfs_snapshots_retention_days }}
+
+/usr/sbin/zfs snapshot "$dataset@auto-$(date -u +%Y%m%dT%H%M%SZ)"
+
+cutoff=$(( $(date +%s) - retention_days * 86400 ))
+/usr/sbin/zfs list -Hp -t snapshot -o name,creation "$dataset" |
+while read -r name created; do
+  case $name in
+    *@auto-*)
+      if [ "$created" -lt "$cutoff" ]; then
+        /usr/sbin/zfs destroy "$name"
+        echo "destroyed $name"
+      fi
+      ;;
+  esac
+done

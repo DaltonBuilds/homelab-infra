@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# HOMELAB-128: TLS for Garage's S3 API. The certificate comes from OpenBao's pki_int over
+# ACME (role garage, http-01 on port 80) and renews itself; Caddy redirects 80 to 443 and
+# answers ACME challenges there. Requests pass through unchanged (SigV4 signs the Host).
+{
+	acme_ca {{ garage_acme_directory }}
+	acme_ca_root {{ garage_root_ca }}
+	key_type p256
+}
+
+{{ garage_domain }} {
+	reverse_proxy 127.0.0.1:3900
+}

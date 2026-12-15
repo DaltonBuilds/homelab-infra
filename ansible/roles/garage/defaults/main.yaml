@@ -1,0 +1,45 @@
+---
+# HOMELAB-128 (Phase 1.7b, ADR-015): Garage S3 on garage-01, single node, the backup target
+# for homelab-prod. Garage serves plain HTTP on localhost; Caddy terminates TLS on 443 with a
+# certificate it gets and renews over ACME from OpenBao's pki_int (role garage).
+
+# Pinned release. Garage publishes no checksum file, so this is the sha256 of the binary as
+# downloaded on 2026-12-14. A new version: download it, record its sha256, run the role.
+garage_version: 2.6.0
+garage_binary_url: https://garagehq.deuxfleurs.fr/_releases/v{{ garage_version }}/x86_64-unknown-linux-musl/garage
+garage_binary_sha256: c270bd65431ca32f0b0d5df23bab71e3b64a08517fdf9037968f146ed17c51c7
+
+# The 500G mount point (tofu/guests.yaml). Garage's capacity leaves room for its metadata
+# and the metadata snapshots, which share the volume.
+garage_root: /var/lib/garage
+garage_capacity_bytes: "{{ 450 * 1024 ** 3 }}"
+garage_zone: pve-07
+garage_region: garage
+# sqlite, not the default LMDB: with one node there's no replica to rebuild metadata from,
+# and LMDB can corrupt on an unclean stop. Metadata is also snapshotted every 6 hours.
+garage_db_engine: sqlite
+
+# Secrets in OpenBao KV, one path each so openbao/kv-seed-random.sh can seed them
+# (64 hex characters). The keys are also the file names under /etc/garage.
+garage_kv_mount: secret
+garage_secret_sources:
+  rpc_secret: {path: ansible/garage/rpc, field: rpc_secret}
+  admin_token: {path: ansible/garage/admin, field: admin_token}
+
+# The S3 endpoint. A UniFi DNS record points it at garage-01 (unifi/dns-records.md).
+garage_domain: garage.homelab.internal
+garage_acme_directory: https://vault.homelab.internal:8200/v1/pki_int/roles/garage/acme/directory
+garage_root_ca: /usr/local/share/ca-certificates/homelab-root-ca.crt
+
+# One bucket and one key per consumer; a key reaches its own bucket only (read, write).
+# Key IDs aren't secret. Each secret is seeded at secret/<secret_path> (field
+# secret_access_key, 64 hex) where ESO reads it, and the role imports it into Garage.
+garage_buckets:
+  - name: cnpg-homelab-prod
+    key_id: GK982ed58e6ccf257452e87b78
+    secret_path: k8s/homelab-prod/garage/cnpg
+  - name: volsync-homelab-prod
+    key_id: GK9126cab3f5e0f8781d58dd4d
+    secret_path: k8s/homelab-prod/garage/volsync
+
+garage_admin_url: http://127.0.0.1:3903

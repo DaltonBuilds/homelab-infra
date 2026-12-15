@@ -1,0 +1,11 @@
+---
+- name: Restart garage
+  ansible.builtin.systemd_service:
+    name: garage
+    state: restarted
+    daemon_reload: true
+
+- name: Reload caddy
+  ansible.builtin.systemd_service:
+    name: caddy
+    state: reloaded

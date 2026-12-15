@@ -4,3 +4,10 @@
 path "secret/data/ansible/*" {
   capabilities = ["read"]
 }
+
+# HOMELAB-128: Garage's per-consumer key secrets. They live where ESO hands them to
+# homelab-prod; the garage role reads them to import the keys into Garage. Read only, and
+# only the garage/ subtree of the cluster's prefix.
+path "secret/data/k8s/homelab-prod/garage/*" {
+  capabilities = ["read"]
+}

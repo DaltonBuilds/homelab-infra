@@ -53,6 +53,14 @@ all:
           ansible_host: 192.168.40.22
       vars:
         ansible_user: dalton
+    # HOMELAB-128: Garage S3, an unprivileged LXC on pve-07 that OpenTofu creates
+    # (tofu/guests.yaml, kind: lxc). Root is the template's only login (lxc_baseline).
+    garage:
+      hosts:
+        garage-01:
+          ansible_host: 192.168.40.53
+      vars:
+        ansible_user: root
     # HOMELAB-83/84: guests OpenTofu creates from tofu/guests.yaml. vm_baseline applies to both.
     tofu_vms:
       children:

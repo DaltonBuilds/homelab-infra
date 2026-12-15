@@ -1,0 +1,19 @@
+---
+# HOMELAB-128: the timer runs and a recent @auto- snapshot exists (within 7 hours).
+- name: Read the timer and the newest auto snapshot
+  ansible.builtin.shell: |
+    set -eu
+    systemctl is-active homelab-zfs-snapshot-{{ zfs_snapshots_name }}.timer
+    ds=$(sed -n 's/^dataset=//p' /usr/local/sbin/homelab-zfs-snapshot-{{ zfs_snapshots_name }})
+    newest=$(zfs list -Hp -t snapshot -o name,creation -s creation "$ds" | awk '$1 ~ /@auto-/ {c=$2} END {print c+0}')
+    echo "$ds $(( $(date +%s) - newest ))"
+  register: zfs_snapshots_verify
+  changed_when: false
+  check_mode: false
+
+- name: Verify the snapshots
+  ansible.builtin.assert:
+    that:
+      - zfs_snapshots_verify.stdout_lines[0] == 'active'
+      - zfs_snapshots_verify.stdout_lines[1].split()[1] | int < 7 * 3600
+    fail_msg: "Snapshots of {{ zfs_snapshots_name }} differ: {{ zfs_snapshots_verify.stdout_lines }}"

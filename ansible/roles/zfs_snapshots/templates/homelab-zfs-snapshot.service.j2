@@ -1,0 +1,7 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Snapshot {{ zfs_snapshots_name }} and prune old auto snapshots (HOMELAB-128)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/homelab-zfs-snapshot-{{ zfs_snapshots_name }}

@@ -1,0 +1,91 @@
+---
+# HOMELAB-128: checks of Garage on garage-01. Changes nothing lasting: the S3 round trip
+# uses a temporary key on bucket garage-check (empty afterwards), and deletes the key.
+- name: Read the admin token
+  ansible.builtin.slurp:
+    src: /etc/garage/admin_token
+  register: garage_verify_token
+  no_log: true
+
+- name: Read the services and cluster health
+  ansible.builtin.command: "{{ item.value }}"
+  loop: "{{ commands | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: garage_verify_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  vars:
+    commands:
+      garage: /usr/bin/systemctl is-active garage
+      caddy: /usr/bin/systemctl is-active caddy
+      version: /usr/local/bin/garage --version
+      # Through Caddy, with the system trust store (the homelab root): an anonymous request
+      # gets S3's 403, and the certificate verifies.
+      tls: /usr/bin/curl -sS -o /dev/null -w '%{http_code} %{ssl_verify_result}' https://{{ garage_domain }}/
+      cert: >-
+        /usr/bin/sh -c "echo | /usr/bin/openssl s_client -connect 127.0.0.1:443 -servername {{ garage_domain }} 2>/dev/null
+        | /usr/bin/openssl x509 -noout -issuer -enddate -ext subjectAltName"
+
+- name: Read the cluster health
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/v2/GetClusterHealth"
+    headers:
+      Authorization: Bearer {{ garage_verify_token.content | b64decode | trim }}
+  register: garage_verify_health
+  no_log: true
+
+- name: Read each bucket
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/v2/GetBucketInfo?globalAlias={{ item.name | urlencode }}"
+    headers:
+      Authorization: Bearer {{ garage_verify_token.content | b64decode | trim }}
+    status_code: [200, 400, 404]
+  loop: "{{ garage_buckets }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: garage_verify_buckets
+  no_log: true
+
+- name: Index the state
+  ansible.builtin.set_fact:
+    garage_verify_st: "{{ dict(garage_verify_state.results | map(attribute='item.key') | zip(garage_verify_state.results)) }}"
+    # Buckets whose own key lacks read and write.
+    garage_verify_bad_buckets: >-
+      {% set out = [] %}{% for r in garage_verify_buckets.results %}{% if r.status != 200
+      or (r.json['keys'] | selectattr('accessKeyId', 'equalto', r.item.key_id) | selectattr('permissions.read')
+          | selectattr('permissions.write') | list | length != 1)
+      or (r.json['keys'] | length != 1) %}{% set _ = out.append(r.item.name) %}{% endif %}{% endfor %}{{ out }}
+
+- name: S3 round trip through Caddy with a temporary key
+  ansible.builtin.include_tasks: roundtrip.yaml
+
+- name: Verify Garage
+  ansible.builtin.assert:
+    that:
+      - st.garage.stdout == 'active'
+      - st.caddy.stdout == 'active'
+      - st.version.stdout is search('v' ~ (garage_version | regex_escape))
+      - garage_verify_health.json.status == 'healthy'
+      - st.tls.stdout == '403 0'
+      - st.cert.stdout is search('Homelab Intermediate')
+      - st.cert.stdout is search('DNS:' ~ (garage_domain | regex_escape))
+      - garage_verify_bad_buckets == []
+      - garage_verify_roundtrip == 'ok'
+    fail_msg: >-
+      Garage differs: services {{ st.garage.stdout }}/{{ st.caddy.stdout }}, health
+      {{ garage_verify_health.json.status | default('?') }}, TLS '{{ st.tls.stdout }}'
+      {{ st.tls.stderr }}, certificate {{ st.cert.stdout_lines }}, buckets without exactly
+      their own read/write key {{ garage_verify_bad_buckets }}, round trip
+      {{ garage_verify_roundtrip }}.
+  vars:
+    st: "{{ garage_verify_st }}"
+
+- name: Report Garage
+  ansible.builtin.debug:
+    msg:
+      version: "{{ garage_verify_st.version.stdout }}"
+      health: "{{ garage_verify_health.json.status }}"
+      certificate: "{{ garage_verify_st.cert.stdout_lines }}"
+      buckets: "{{ garage_verify_buckets.results | map(attribute='json.globalAliases') | flatten }}"
