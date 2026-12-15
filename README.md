@@ -771,6 +771,7 @@ Bring-up, once, in this order:
 
 ```sh
 mise exec -- ansible-playbook ansible/playbooks/pve-guest-assets.yaml --limit pve-07 --diff  # the LXC template
+tofu/tofu.sh storage init                                      # the storage environment's new container module
 tofu/tofu.sh storage plan && tofu/tofu.sh storage apply        # VLAN 10: creates garage-01 only
 # UniFi: add garage.homelab.internal -> 192.168.40.53 (unifi/dns-records.md)
 pki/openbao-pki.sh apply                                       # plain terminal, root token: role garage, ACME
@@ -779,7 +780,7 @@ openbao/kv-seed-random.sh ansible/garage/rpc rpc_secret        # plain terminal,
 openbao/kv-seed-random.sh ansible/garage/admin admin_token
 openbao/kv-seed-random.sh k8s/homelab-prod/garage/cnpg secret_access_key
 openbao/kv-seed-random.sh k8s/homelab-prod/garage/volsync secret_access_key
-openbao/with-approle.sh ansible -- mise exec -- ansible-playbook ansible/playbooks/garage.yaml
+openbao/with-approle.sh ansible -- mise exec -- ansible-playbook ansible/playbooks/garage.yaml   # trusts garage-01's host key via pve-07 first
 mise exec -- ansible-playbook ansible/playbooks/garage-verify.yaml   # any time; no token
 ```
 
