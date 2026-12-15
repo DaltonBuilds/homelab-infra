@@ -1,0 +1,25 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}
+# HOMELAB-128: lxc_baseline. Inbound: SSH from management and the workstation, this host's
+# services, nothing else. Outbound is open.
+flush ruleset
+
+table inet homelab {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+    iifname "lo" accept
+    meta l4proto { icmp, ipv6-icmp } accept
+{% for src in lxc_baseline_ssh_sources %}
+    ip saddr {{ src }} tcp dport 22 accept comment "ssh"
+{% endfor %}
+{% for rule in lxc_baseline_firewall_rules %}
+    ip saddr {{ rule.from }} {{ rule.proto }} dport {{ rule.port }} accept comment "{{ rule.comment }}"
+{% endfor %}
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+}

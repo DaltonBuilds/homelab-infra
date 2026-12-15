@@ -23,6 +23,9 @@ homelab-infra/
 │       ├── pve_network/             # declared /etc/network/interfaces with automatic rollback
 │       ├── pve_gpu/                 # pve-07 GPU inspect, preflight, configure, verify
 │       ├── pve_guest_assets/        # cloud image and cloud-init snippets for OpenTofu guests (tofu/guests.yaml)
+│       ├── lxc_baseline/            # OpenTofu's LXCs: key-only root SSH, updates, root CA, nftables
+│       ├── garage/                  # Garage S3 and Caddy (TLS over ACME) on garage-01, buckets and keys
+│       ├── zfs_snapshots/           # scheduled ZFS snapshots of one guest volume on a PVE host
 │       ├── ts_router/               # Tailscale subnet router container on pve-03
 │       ├── vyos_router/             # VyOS VRRP next hop and BGP on bgp-01/bgp-02
 │       ├── vault_vm/                # OpenBao VMs vault-01/02/03: create, check, bootstrap
@@ -49,6 +52,7 @@ homelab-infra/
 ├── tofu/environments/               # homelab-prod, storage, scratch; _shared/ holds versions, encryption, providers, guests
 ├── tofu/guests.yaml                 # every OpenTofu guest: node, ID, MAC, VLAN, address, size (read by tofu and Ansible)
 ├── tofu/modules/proxmox-vm/         # one guest from the staged cloud image, in pool tofu
+├── tofu/modules/proxmox-lxc/        # one unprivileged container from a staged template (kind: lxc)
 ├── tailscale/policy.hujson          # tailnet policy, applied by GitHub Actions
 └── .github/workflows/               # tailscale-policy: test on PR, apply on merge
 ```
@@ -679,6 +683,8 @@ tofu/tofu.sh scratch plan
 tofu/tofu.sh scratch apply
 ```
 
+**Containers** (`kind: lxc`, [HOMELAB-128](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-128)) use `tofu/modules/proxmox-lxc` instead: unprivileged, `nesting` only, Proxmox's Ubuntu 26.04 template (staged as `local:vztmpl/`, sha512 pinned in `defaults.lxc_template`), the static address and gateway set by Proxmox, and the admin key for root, the template's only user. A `mount_points` entry is a dataset of its own on the datastore. The memory limit is a ceiling, not a reservation. The module has `prevent_destroy`: recreating a container destroys its mount points.
+
 Guest IDs: 130–139 storage, 140–149 agents, 201–209 homelab-prod, 900–999 scratch. The module refuses 100, 102, 110, 111 and 120–122. MACs are `BC:24:11:F0:` followed by the guest ID's four hex digits. The `scratch` environment is for throwaway guests: destroy them when you're done. A guest that reused a planned address leaves a stale host key, so run `ssh-keygen -R <address>` afterwards.
 
 ### Proxmox API token
@@ -751,6 +757,33 @@ kubectl get nodes
 - **The stored file.** One cluster, context and user, renamed from RKE2's `default` to `homelab-prod` (user `homelab-prod-admin`), with the server rewritten from `127.0.0.1` to `https://192.168.50.30:6443`. That address is on the API certificate. The play writes `pass` only when the entry differs, so reruns change nothing.
 - **The credential.** It is the cluster-admin client certificate (`client-admin.crt`, `system:masters`), valid one year. The play prints its expiry and fails within 30 days of it. RKE2 renews it when `rke2-server` restarts within 120 days of expiry; run the play again afterwards. Revoking it means rotating the cluster's client CA; until SSO arrives (Tier 3), treat a leaked copy that way.
 - **Remotely.** Turn on **Use Tailscale subnets** and use the same commands: the tailnet routes `192.168.50.30/32` through ts-router-01 and allows only TCP 6443 there. See [Remote management](#remote-management-tailscale).
+
+## Garage (S3 for backups)
+
+`garage-01` is Garage on an unprivileged LXC on pve-07 ([HOMELAB-128](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-128), Phase 1.7b, [ADR-015](https://github.com/DaltonBuilds/homelab-odyssey/blob/main/docs/build/01-adrs.md)). It is the backup target for homelab-prod: CNPG's WAL and base backups (HOMELAB-129) and VolSync's restic repositories (HOMELAB-131). It sits on pve-07, so losing pve-01 (nfs-01) can't take the backups with the data. It's a single node, and pve-07's NVMe mirror is its only redundancy until the off-site copy (1.11c/d).
+
+- **Endpoint:** `https://garage.homelab.internal`, region `garage`, path-style addressing. Caddy terminates TLS with a certificate it gets and renews itself over ACME from `pki_int` (role `garage`, 7 days, http-01 on port 80). Garage's S3, RPC and admin APIs listen on localhost only.
+- **Firewall** (nftables in the container): 443 from VLAN 50 (homelab-prod; pods leave through their node's address) and VLAN 10, 80 from the three OpenBao nodes (ACME), SSH from VLANs 10 and 40.
+- **Storage:** `/var/lib/garage` is a 500G `local-zfs` mount point, Garage's capacity is 450G. The metadata is sqlite, fsynced and snapshotted by Garage every 6 hours. On pve-07, `homelab-zfs-snapshot-garage.timer` snapshots the dataset every 6 hours and keeps 14 days, so backups deleted through S3 can still be recovered there.
+- **Buckets and keys:** one of each per consumer (`garage_buckets` in the role), with read and write on that bucket only. Key IDs are in Git; each secret is at `secret/k8s/homelab-prod/garage/<consumer>` (field `secret_access_key`), where ESO hands it to the cluster and the role reads it to import the key. A key in Garage whose secret differs from OpenBao stops the role. The role never deletes buckets or keys.
+
+Bring-up, once, in this order:
+
+```sh
+mise exec -- ansible-playbook ansible/playbooks/pve-guest-assets.yaml --limit pve-07 --diff  # the LXC template
+tofu/tofu.sh storage plan && tofu/tofu.sh storage apply        # VLAN 10: creates garage-01 only
+# UniFi: add garage.homelab.internal -> 192.168.40.53 (unifi/dns-records.md)
+pki/openbao-pki.sh apply                                       # plain terminal, root token: role garage, ACME
+openbao/openbao-auth.sh apply                                  # plain terminal, root token: Ansible may read garage keys
+openbao/kv-seed-random.sh ansible/garage/rpc rpc_secret        # plain terminal, root token (once each)
+openbao/kv-seed-random.sh ansible/garage/admin admin_token
+openbao/kv-seed-random.sh k8s/homelab-prod/garage/cnpg secret_access_key
+openbao/kv-seed-random.sh k8s/homelab-prod/garage/volsync secret_access_key
+openbao/with-approle.sh ansible -- mise exec -- ansible-playbook ansible/playbooks/garage.yaml
+mise exec -- ansible-playbook ansible/playbooks/garage-verify.yaml   # any time; no token
+```
+
+`garage-verify.yaml` checks the services, cluster health, each bucket's key and the certificate (Homelab Intermediate, the right name). It then makes an S3 round trip through Caddy: a temporary key puts, gets and deletes an object on bucket `garage-check`, and the key is deleted.
 
 ## Snapshots to nfs-01
 

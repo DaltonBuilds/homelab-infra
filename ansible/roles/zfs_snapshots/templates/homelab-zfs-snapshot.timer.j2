@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Snapshot {{ zfs_snapshots_name }} every 6 hours (HOMELAB-128)
+
+[Timer]
+OnCalendar={{ zfs_snapshots_calendar }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

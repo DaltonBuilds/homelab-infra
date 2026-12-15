@@ -1,0 +1,147 @@
+---
+# HOMELAB-128. Installs and configures Garage and Caddy, then lays out the single node and
+# creates the declared buckets and keys. Never deletes a bucket, a key or data, and never
+# changes the layout of a node that already has one.
+
+- name: Require the login helper's token
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.env', 'ANSIBLE_HASHI_VAULT_TOKEN') | length > 0
+    fail_msg: Run through openbao/with-approle.sh ansible -- ... (on VLAN 10).
+    quiet: true
+  run_once: true
+  delegate_to: localhost
+
+- name: Read Garage's secrets from OpenBao
+  ansible.builtin.set_fact:
+    garage_secrets: >-
+      {{ garage_secrets | default({}) | combine({item.key:
+         lookup('community.hashi_vault.vault_kv2_get', item.value.path,
+                engine_mount_point=garage_kv_mount).secret[item.value.field]}) }}
+  loop: "{{ garage_secret_sources | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  no_log: true
+
+- name: Read each key's secret from OpenBao
+  ansible.builtin.set_fact:
+    garage_key_secrets: >-
+      {{ garage_key_secrets | default({}) | combine({item.key_id:
+         lookup('community.hashi_vault.vault_kv2_get', item.secret_path,
+                engine_mount_point=garage_kv_mount).secret.secret_access_key}) }}
+  loop: "{{ garage_buckets }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+- name: Check the secrets without printing them
+  ansible.builtin.assert:
+    that:
+      - garage_secrets.rpc_secret is match('^[0-9a-f]{64}$')
+      - garage_secrets.admin_token | length >= 32
+      - garage_key_secrets.values() | reject('match', '^[0-9a-f]{64}$') | list == []
+    fail_msg: >-
+      Seed each of garage_secret_sources and each bucket's secret_path (field
+      secret_access_key) with openbao/kv-seed-random.sh: 64 hex characters.
+    quiet: true
+  no_log: true
+
+- name: Create the garage user
+  ansible.builtin.user:
+    name: garage
+    system: true
+    home: "{{ garage_root }}"
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Create the configuration directory
+  ansible.builtin.file:
+    path: /etc/garage
+    state: directory
+    owner: root
+    group: garage
+    mode: '0750'
+
+- name: Create the data directories
+  ansible.builtin.file:
+    path: "{{ garage_root }}/{{ item }}"
+    state: directory
+    owner: garage
+    group: garage
+    mode: '0750'
+  loop: [meta, data, snapshots]
+
+# Garage refuses secret files others can read.
+- name: Write the secret files
+  ansible.builtin.copy:
+    content: "{{ garage_secrets[item] }}"
+    dest: /etc/garage/{{ item }}
+    owner: garage
+    group: garage
+    mode: '0600'
+  loop: "{{ garage_secret_sources.keys() | list }}"
+  no_log: true
+  notify: Restart garage
+
+- name: Install the pinned Garage binary
+  ansible.builtin.get_url:
+    url: "{{ garage_binary_url }}"
+    dest: /usr/local/bin/garage
+    checksum: sha256:{{ garage_binary_sha256 }}
+    owner: root
+    group: root
+    mode: '0755'
+  notify: Restart garage
+
+- name: Write the configuration
+  ansible.builtin.template:
+    src: garage.toml.j2
+    dest: /etc/garage/garage.toml
+    owner: root
+    group: garage
+    mode: '0640'
+  notify: Restart garage
+
+- name: Write the service unit
+  ansible.builtin.template:
+    src: garage.service.j2
+    dest: /etc/systemd/system/garage.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart garage
+
+- name: Run Garage
+  ansible.builtin.systemd_service:
+    name: garage
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Apply changes before the layout
+  ansible.builtin.meta: flush_handlers
+
+- name: Lay out the node and create buckets and keys
+  ansible.builtin.import_tasks: s3.yaml
+  when: not ansible_check_mode
+
+- name: Install Caddy
+  ansible.builtin.apt:
+    name: caddy
+    cache_valid_time: 3600
+
+- name: Write the Caddyfile
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: /etc/caddy/Caddyfile
+    owner: root
+    group: root
+    mode: '0644'
+    validate: /usr/bin/caddy validate --adapter caddyfile --config %s
+  notify: Reload caddy
+
+- name: Run Caddy
+  ansible.builtin.systemd_service:
+    name: caddy
+    enabled: true
+    state: started

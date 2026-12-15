@@ -25,6 +25,13 @@ defaults:
     file: ubuntu-26.04-server-cloudimg-amd64-20261016.qcow2
     url: https://cloud-images.ubuntu.com/releases/resolute/release-20261016/ubuntu-26.04-server-cloudimg-amd64.img
     sha256: 5645d0318ad21f643ebb1ac4567514620e9893380b07b0201fda163baa5b7eb5
+  # HOMELAB-128: the template for `kind: lxc` guests, Proxmox's Ubuntu 26.04 system image,
+  # pinned by the sha512 in download.proxmox.com/images/aplinfo-pve-9.dat. Ansible stages it
+  # as local:vztmpl/<file> on the nodes that run a container.
+  lxc_template:
+    file: ubuntu-26.04-standard_26.04-1_amd64.tar.zst
+    url: https://download.proxmox.com/images/system/ubuntu-26.04-standard_26.04-1_amd64.tar.zst
+    sha512: d5607f124d01f8ddfebd8e7da34c0022fb2a464e1662ee1e39a13f5ed1bae08a7364c486247fbd9f69f26c710729884ee5047aadb89f33a40066cd5f0d9def88
   # UniFi is the gateway, and the resolver, on each VLAN (02-network-reference).
   gateway_by_vlan:
     "40": 192.168.40.1
@@ -89,6 +96,27 @@ guests:
     memory_mb: 4096
     disk_gb: 20
     data_disks_gb: [1024]
+
+  # garage-01 (HOMELAB-128, ADR-015): Garage S3, the backup target, as an unprivileged LXC on
+  # pve-07: off nfs-01's host and on its NVMe mirror. The memory limit is a ceiling, not a
+  # reservation. /var/lib/garage is a ZFS dataset of its own (Garage's sqlite metadata and its
+  # blocks), so it's snapshotted and cached by the host's ARC, never a second time in a guest.
+  garage-01:
+    environment: storage
+    kind: lxc
+    node: pve-07
+    vm_id: 131
+    mac: "BC:24:11:F0:00:83"
+    vlan: 40
+    address: 192.168.40.53
+    cores: 2
+    memory_mb: 1024
+    swap_mb: 512
+    disk_gb: 8
+    datastore: local-zfs
+    mount_points:
+      - path: /var/lib/garage
+        size_gb: 500
 
   # agents: the agent-harness dispatcher and its per-task Docker sandboxes (agent_harness
   # role). On pve-07 (24 threads, 64 GiB) beside the future vLLM VM, which needs its RAM

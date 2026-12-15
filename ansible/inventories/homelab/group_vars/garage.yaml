@@ -1,0 +1,12 @@
+---
+# HOMELAB-128. Pinned like the other groups.
+ansible_python_interpreter: /usr/bin/python3
+
+# S3 over TLS (Caddy) from homelab-prod (pods leave through their node's address) and the
+# workstation; port 80 from the OpenBao nodes, which fetch the ACME http-01 token there.
+lxc_baseline_firewall_rules:
+  - {port: 443, proto: tcp, from: 192.168.50.0/24, comment: s3-homelab-prod}
+  - {port: 443, proto: tcp, from: 192.168.10.0/24, comment: s3-workstation}
+  - {port: 80, proto: tcp, from: 192.168.40.20, comment: acme-vault-01}
+  - {port: 80, proto: tcp, from: 192.168.40.21, comment: acme-vault-02}
+  - {port: 80, proto: tcp, from: 192.168.40.22, comment: acme-vault-03}

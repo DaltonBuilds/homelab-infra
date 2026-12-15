@@ -1,0 +1,90 @@
+---
+# HOMELAB-128: one bucket from garage_buckets (garage_bucket). Idempotent.
+- name: Read the bucket {{ garage_bucket.name }}
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/v2/GetBucketInfo?globalAlias={{ garage_bucket.name | urlencode }}"
+    headers:
+      Authorization: Bearer {{ garage_secrets.admin_token }}
+    status_code: [200, 400, 404]
+  register: garage_bucket_info
+  no_log: true
+
+- name: Create the bucket {{ garage_bucket.name }}
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/v2/CreateBucket"
+    method: POST
+    headers:
+      Authorization: Bearer {{ garage_secrets.admin_token }}
+    body_format: json
+    body:
+      globalAlias: "{{ garage_bucket.name }}"
+  register: garage_bucket_created
+  when: garage_bucket_info.status != 200
+  no_log: true
+  changed_when: true
+
+- name: Read the key {{ garage_bucket.key_id }}
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/v2/GetKeyInfo?id={{ garage_bucket.key_id }}&showSecretKey=true"
+    headers:
+      Authorization: Bearer {{ garage_secrets.admin_token }}
+    status_code: [200, 400, 404]
+  register: garage_key_info
+  no_log: true
+
+- name: Import the key {{ garage_bucket.key_id }}
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/v2/ImportKey"
+    method: POST
+    headers:
+      Authorization: Bearer {{ garage_secrets.admin_token }}
+    body_format: json
+    body:
+      accessKeyId: "{{ garage_bucket.key_id }}"
+      secretAccessKey: "{{ garage_key_secrets[garage_bucket.key_id] }}"
+      name: "{{ garage_bucket.name }}"
+  when: garage_key_info.status != 200
+  no_log: true
+  changed_when: true
+
+# A key that exists with another secret was rotated or imported by hand: stop rather than
+# guess which side is right.
+- name: Require the key's secret to match OpenBao
+  ansible.builtin.assert:
+    that:
+      - garage_key_info.status != 200
+        or garage_key_info.json.secretAccessKey == garage_key_secrets[garage_bucket.key_id]
+    fail_msg: >-
+      Key {{ garage_bucket.key_id }} exists in Garage with a different secret than
+      {{ garage_kv_mount }}/{{ garage_bucket.secret_path }}. Rotate deliberately: delete the
+      key in Garage (`garage key delete`), then run the role again.
+    quiet: true
+  no_log: true
+
+- name: Read the bucket's keys {{ garage_bucket.name }}
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/v2/GetBucketInfo?globalAlias={{ garage_bucket.name | urlencode }}"
+    headers:
+      Authorization: Bearer {{ garage_secrets.admin_token }}
+  register: garage_bucket_now
+  no_log: true
+
+- name: Grant the key read and write on its bucket
+  ansible.builtin.uri:
+    url: "{{ garage_admin_url }}/v2/AllowBucketKey"
+    method: POST
+    headers:
+      Authorization: Bearer {{ garage_secrets.admin_token }}
+    body_format: json
+    body:
+      bucketId: "{{ garage_bucket_now.json.id }}"
+      accessKeyId: "{{ garage_bucket.key_id }}"
+      permissions:
+        read: true
+        write: true
+        owner: false
+  when: >-
+    garage_bucket_now.json['keys'] | selectattr('accessKeyId', 'equalto', garage_bucket.key_id)
+    | selectattr('permissions.read') | selectattr('permissions.write') | list | length == 0
+  no_log: true
+  changed_when: true

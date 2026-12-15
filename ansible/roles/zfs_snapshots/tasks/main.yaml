@@ -1,0 +1,76 @@
+---
+# HOMELAB-128. Adds a script, a service and a timer on the host. Never destroys a snapshot
+# it didn't name (@auto-*), and never touches the guest.
+- name: Read the guest's configuration
+  ansible.builtin.command: /usr/sbin/pct config {{ zfs_snapshots_guest_id }}
+  register: zfs_snapshots_pct
+  changed_when: false
+  check_mode: false
+
+- name: Find the volume mounted at {{ zfs_snapshots_mount_path }}
+  ansible.builtin.set_fact:
+    zfs_snapshots_volume: >-
+      {{ zfs_snapshots_pct.stdout_lines | select('match', '^mp[0-9]+: ')
+         | select('search', '[,]mp=' ~ (zfs_snapshots_mount_path | regex_escape) ~ '([,]|$)')
+         | map('regex_replace', '^mp[0-9]+: ([^,]+),.*$', '\1') | first | default('') }}
+
+- name: Require the volume
+  ansible.builtin.assert:
+    that:
+      - zfs_snapshots_volume | length > 0
+    fail_msg: Guest {{ zfs_snapshots_guest_id }} has no mount point at {{ zfs_snapshots_mount_path }}.
+    quiet: true
+
+- name: Find the volume's path
+  ansible.builtin.command: /usr/sbin/pvesm path {{ zfs_snapshots_volume }}
+  register: zfs_snapshots_path
+  changed_when: false
+  check_mode: false
+
+- name: Find the volume's dataset
+  ansible.builtin.command: /usr/sbin/zfs list -H -o name {{ zfs_snapshots_path.stdout | trim }}
+  register: zfs_snapshots_dataset
+  changed_when: false
+  check_mode: false
+
+- name: Install the snapshot script
+  ansible.builtin.template:
+    src: homelab-zfs-snapshot.sh.j2
+    dest: /usr/local/sbin/homelab-zfs-snapshot-{{ zfs_snapshots_name }}
+    owner: root
+    group: root
+    mode: '0755'
+  vars:
+    zfs_snapshots_target: "{{ zfs_snapshots_dataset.stdout | trim }}"
+
+- name: Install the snapshot units
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: /etc/systemd/system/homelab-zfs-snapshot-{{ zfs_snapshots_name }}.{{ item.ext }}
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - {src: homelab-zfs-snapshot.service.j2, ext: service}
+    - {src: homelab-zfs-snapshot.timer.j2, ext: timer}
+  loop_control:
+    label: "{{ item.ext }}"
+
+- name: Run the snapshot timer
+  ansible.builtin.systemd_service:
+    name: homelab-zfs-snapshot-{{ zfs_snapshots_name }}.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Look for auto snapshots
+  ansible.builtin.command: /usr/sbin/zfs list -H -t snapshot -o name {{ zfs_snapshots_dataset.stdout | trim }}
+  register: zfs_snapshots_existing
+  changed_when: false
+  check_mode: false
+
+- name: Take the first snapshot
+  ansible.builtin.systemd_service:
+    name: homelab-zfs-snapshot-{{ zfs_snapshots_name }}.service
+    state: started
+  when: zfs_snapshots_existing.stdout_lines | select('search', '@auto-') | list | length == 0

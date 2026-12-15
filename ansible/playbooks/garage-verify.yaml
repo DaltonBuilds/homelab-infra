@@ -1,0 +1,25 @@
+---
+# HOMELAB-128: checks of garage-01 and its snapshots. Needs no OpenBao token. The S3 round
+# trip creates and deletes a temporary key and one object on bucket garage-check.
+- name: Verify garage-01
+  hosts: garage
+  gather_facts: false
+  tasks:
+    - name: Verify the baseline
+      ansible.builtin.include_role:
+        name: lxc_baseline
+        tasks_from: verify
+
+    - name: Verify Garage
+      ansible.builtin.include_role:
+        name: garage
+        tasks_from: verify
+
+- name: Verify Garage's snapshots on pve-07
+  hosts: pve-07
+  gather_facts: false
+  tasks:
+    - name: Verify the snapshots
+      ansible.builtin.include_role:
+        name: zfs_snapshots
+        tasks_from: verify

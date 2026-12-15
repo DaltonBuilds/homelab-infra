@@ -1,0 +1,83 @@
+---
+# HOMELAB-128: put, get and delete one object with a key that exists only for this check,
+# signed with SigV4 by curl, over https://{{ garage_domain }} (Caddy, then Garage).
+- name: Round trip
+  vars:
+    token: "{{ garage_verify_token.content | b64decode | trim }}"
+    api_headers:
+      Authorization: Bearer {{ garage_verify_token.content | b64decode | trim }}
+  block:
+    - name: Read the check bucket
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/GetBucketInfo?globalAlias=garage-check"
+        headers: "{{ api_headers }}"
+        status_code: [200, 400, 404]
+      register: garage_rt_bucket
+      no_log: true
+
+    - name: Create the check bucket
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/CreateBucket"
+        method: POST
+        headers: "{{ api_headers }}"
+        body_format: json
+        body:
+          globalAlias: garage-check
+      register: garage_rt_created
+      when: garage_rt_bucket.status != 200
+      no_log: true
+
+    - name: Create the temporary key
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/CreateKey"
+        method: POST
+        headers: "{{ api_headers }}"
+        body_format: json
+        body:
+          name: garage-verify
+      register: garage_rt_key
+      no_log: true
+
+    - name: Grant it the check bucket
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/AllowBucketKey"
+        method: POST
+        headers: "{{ api_headers }}"
+        body_format: json
+        body:
+          bucketId: "{{ (garage_rt_bucket.json.id if garage_rt_bucket.status == 200 else garage_rt_created.json.id) }}"
+          accessKeyId: "{{ garage_rt_key.json.accessKeyId }}"
+          permissions: {read: true, write: true, owner: false}
+      no_log: true
+
+    - name: Put, get and delete an object
+      ansible.builtin.shell: |
+        set -eu
+        url="https://{{ garage_domain }}/garage-check/probe-$(date +%s)"
+        body="garage-verify $(date -u +%FT%TZ)"
+        s3() { curl -fsS --aws-sigv4 "aws:amz:{{ garage_region }}:s3" --user "$KEY" "$@"; }
+        printf '%s' "$body" | s3 -X PUT --data-binary @- -H 'Content-Type: text/plain' "$url" >/dev/null
+        [ "$(s3 "$url")" = "$body" ]
+        s3 -X DELETE "$url" >/dev/null
+        echo ok
+      environment:
+        KEY: "{{ garage_rt_key.json.accessKeyId }}:{{ garage_rt_key.json.secretAccessKey }}"
+      register: garage_rt_result
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+  always:
+    - name: Delete the temporary key
+      ansible.builtin.uri:
+        url: "{{ garage_admin_url }}/v2/DeleteKey?id={{ garage_rt_key.json.accessKeyId }}"
+        method: POST
+        headers: "{{ api_headers }}"
+      when: garage_rt_key.json.accessKeyId is defined
+      no_log: true
+
+    - name: Note the round trip
+      ansible.builtin.set_fact:
+        garage_verify_roundtrip: >-
+          {{ 'ok' if (garage_rt_result.stdout | default('')) == 'ok'
+             else 'failed: ' ~ (garage_rt_result.stderr | default('no result') | regex_replace('GK[0-9a-f]+', 'GK…')) }}

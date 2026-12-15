@@ -1,0 +1,22 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Garage S3 object store (HOMELAB-128)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=garage
+Group=garage
+Environment=RUST_LOG=garage=info
+ExecStart=/usr/local/bin/garage -c /etc/garage/garage.toml server
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths={{ garage_root }}
+
+[Install]
+WantedBy=multi-user.target

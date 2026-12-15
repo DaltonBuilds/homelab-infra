@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # HOMELAB-54/55: the OpenBao intermediate CA, its issuance roles and PKI hygiene (Phase 0.7c),
 # and the nodes' listener certificates (Phase 0.7d). HOMELAB-111 (Phase 2.4) adds the
-# homelab-prod-ingress role, which cert-manager on homelab-prod signs with.
+# homelab-prod-ingress role, which cert-manager on homelab-prod signs with. HOMELAB-128 adds
+# ACME on pki_int, limited to the garage role, so Caddy on garage-01 renews its own certificate.
 #
 #   pki/openbao-pki.sh apply              mount pki_int, have the root sign its CSR, name the
 #                                         issuers, set URLs and auto-tidy, write the roles, then check
@@ -42,6 +43,10 @@ PROD_INGRESS_DOMAIN="prod.homelab.internal"
 # cert-manager renews at two thirds of the lifetime, which leaves OpenBao about 2 days to be
 # down before a certificate expires. A Certificate asking for longer is capped at this.
 PROD_INGRESS_TTL_HOURS=168
+# HOMELAB-128: Garage's S3 endpoint, served by Caddy on garage-01, which gets and renews its
+# certificate over ACME (role directory only; Caddy renews with a third of the lifetime left).
+GARAGE_DOMAIN="garage.homelab.internal"
+GARAGE_TTL_HOURS=168
 # The listener certificate: cert, chain and key in one file the server reads for both halves.
 LISTENER_DIR="${OPENBAO_LISTENER_DIR:-/etc/openbao/tls}"   # overridable for tests
 LISTENER_FILE="$LISTENER_DIR/listener.pem"
@@ -234,7 +239,25 @@ configure() {
     allow_glob_domains=false allow_wildcard_certificates=true allow_localhost=false \
     allow_ip_sans=false enforce_hostnames=true require_cn=false \
     ttl="${PROD_INGRESS_TTL_HOURS}h" max_ttl="${PROD_INGRESS_TTL_HOURS}h" no_store=true >/dev/null
-  say "ok      roles internal-services, openbao-listener, homelab-prod-ingress"
+  # Garage's S3 endpoint (HOMELAB-128), through ACME only: no policy grants issue/ or sign/.
+  # One exact name. Stored, so an ACME client can revoke what it was issued.
+  bao_ write "$MOUNT/roles/garage" issuer_ref=default \
+    key_type=ec key_bits=256 key_usage=DigitalSignature server_flag=true client_flag=false \
+    allowed_domains="$GARAGE_DOMAIN" allow_bare_domains=true allow_subdomains=false \
+    allow_glob_domains=false allow_wildcard_certificates=false allow_localhost=false \
+    allow_ip_sans=false enforce_hostnames=true require_cn=false \
+    ttl="${GARAGE_TTL_HOURS}h" max_ttl="${GARAGE_TTL_HOURS}h" no_store=false >/dev/null
+  say "ok      roles internal-services, openbao-listener, homelab-prod-ingress, garage"
+
+  # ACME (HOMELAB-128). The mount must pass ACME's headers through. Only the garage role's
+  # own directory answers (default_directory_policy=forbid). http-01 proves control of the
+  # name: OpenBao fetches the token from port 80 at the address the name resolves to.
+  bao_ secrets tune -passthrough-request-headers=If-Modified-Since \
+    -allowed-response-headers=Last-Modified -allowed-response-headers=Location \
+    -allowed-response-headers=Replay-Nonce -allowed-response-headers=Link "$MOUNT" >/dev/null
+  bao_ write "$MOUNT/config/acme" enabled=true allowed_roles=garage allowed_issuers=default \
+    default_directory_policy=forbid eab_policy=not-required >/dev/null
+  say "ok      ACME on, for role garage only ($CLUSTER_PATH/roles/garage/acme/directory)"
 }
 
 # Issue a test certificate and check it on the workstation. Only the certificate field
@@ -304,6 +327,21 @@ check() {
   refused homelab-prod-ingress "a name outside $PROD_INGRESS_DOMAIN" common_name=grafana.homelab.internal
   refused homelab-prod-ingress "the bare $PROD_INGRESS_DOMAIN" common_name="$PROD_INGRESS_DOMAIN"
   refused homelab-prod-ingress "an IP SAN" common_name=app.prod.homelab.internal ip_sans=192.168.50.240
+
+  # ACME (HOMELAB-128): the role's directory answers, from the workstation over TLS, and the
+  # mount's default directory doesn't.
+  [[ "$(bao_ read -field=enabled "$MOUNT/config/acme")" == true ]] || die "ACME is off on $MOUNT"
+  [[ "$(bao_ read -format=json "$MOUNT/config/acme" | jq -c .data.allowed_roles)" == '["garage"]' ]] \
+    || die "ACME allows roles other than garage"
+  curl -fsS --cacert "$ROOT_CA_CERT" "$CLUSTER_PATH/roles/garage/acme/directory" | jq -e .newNonce >/dev/null \
+    || die "the garage ACME directory doesn't answer at $CLUSTER_PATH/roles/garage/acme/directory"
+  ! curl -fsS --cacert "$ROOT_CA_CERT" "$CLUSTER_PATH/acme/directory" >/dev/null 2>&1 \
+    || die "$MOUNT's default ACME directory answers; default_directory_policy should be forbid"
+  serial="$(test_issue garage "$GARAGE_TTL_HOURS" common_name="$GARAGE_DOMAIN")"
+  bao_ write "$MOUNT/revoke" serial_number="$serial" >/dev/null
+  refused garage "a name other than $GARAGE_DOMAIN" common_name=s3.homelab.internal
+  refused garage "a subdomain" common_name="x.$GARAGE_DOMAIN"
+  say "ok      ACME directory for garage only; garage issues $GARAGE_DOMAIN alone (test revoked)"
 
   say ""
   say "Record on HOMELAB-54 (all public):"

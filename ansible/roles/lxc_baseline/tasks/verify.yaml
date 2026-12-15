@@ -1,0 +1,38 @@
+---
+# HOMELAB-128: read-only checks of an LXC's baseline.
+- name: Read the baseline state
+  ansible.builtin.command: "{{ item.value }}"
+  loop: "{{ commands | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: lxc_baseline_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  vars:
+    commands:
+      sshd: /usr/sbin/sshd -T
+      nft: /usr/sbin/nft list chain inet homelab input
+      nftables: /usr/bin/systemctl is-enabled nftables
+      upgrades: /usr/bin/systemctl is-enabled unattended-upgrades
+      root_ca: /usr/bin/test -e /etc/ssl/certs/{{ lxc_baseline_root_ca_name }}.pem
+      privileged: /usr/bin/cat /proc/self/uid_map
+
+- name: Index the baseline state
+  ansible.builtin.set_fact:
+    lxc_baseline_st: "{{ dict(lxc_baseline_state.results | map(attribute='item.key') | zip(lxc_baseline_state.results)) }}"
+
+- name: Verify the baseline
+  ansible.builtin.assert:
+    that:
+      - st.sshd.stdout is search('(?m)^permitrootlogin without-password$')
+      - st.sshd.stdout is search('(?m)^passwordauthentication no$')
+      - st.nft.rc == 0 and st.nft.stdout is search('policy drop')
+      - st.nftables.stdout == 'enabled'
+      - st.upgrades.stdout == 'enabled'
+      - st.root_ca.rc == 0
+      # Unprivileged: container root is not host root (the first uid_map line maps 0 to 100000).
+      - st.privileged.stdout_lines[0].split()[1] != '0'
+    fail_msg: The LXC baseline differs on {{ inventory_hostname }}; see the state above.
+  vars:
+    st: "{{ lxc_baseline_st }}"
