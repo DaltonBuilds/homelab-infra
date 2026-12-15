@@ -125,10 +125,16 @@
   ansible.builtin.import_tasks: s3.yaml
   when: not ansible_check_mode
 
-- name: Install Caddy
+# curl and openssl are for the checks (verify.yaml); the LXC template ships neither.
+- name: Install Caddy and the check tools
   ansible.builtin.apt:
-    name: caddy
+    name:
+      - caddy
+      - curl
+      - openssl
     cache_valid_time: 3600
+    # A new container's first unattended-upgrades run can hold the lock for minutes.
+    lock_timeout: 900
 
 - name: Write the Caddyfile
   ansible.builtin.template:

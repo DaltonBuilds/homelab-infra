@@ -25,7 +25,8 @@
 - name: Verify the baseline
   ansible.builtin.assert:
     that:
-      - st.sshd.stdout is search('(?m)^permitrootlogin without-password$')
+      # OpenSSH prints prohibit-password as without-password in older releases.
+      - st.sshd.stdout is search('(?m)^permitrootlogin (prohibit|without)-password$')
       - st.sshd.stdout is search('(?m)^passwordauthentication no$')
       - st.nft.rc == 0 and st.nft.stdout is search('policy drop')
       - st.nftables.stdout == 'enabled'
