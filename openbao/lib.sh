@@ -9,6 +9,9 @@
 OPENBAO_NODES="${OPENBAO_NODES:-192.168.40.20 192.168.40.21 192.168.40.22}"
 OPENBAO_SSH_USER="${OPENBAO_SSH_USER:-dalton}"
 OPENBAO_SSH="${OPENBAO_SSH:-ssh}"     # overridable for tests
+# Off the LAN, reach the nodes through a VLAN 40 host that Tailscale routes to, for example
+# OPENBAO_SSH_JUMP=root@192.168.40.58 (pve-03). The nodes accept SSH from VLAN 40.
+OPENBAO_SSH_JUMP="${OPENBAO_SSH_JUMP:-}"
 OPENBAO_PASS="${OPENBAO_PASS:-pass}"  # overridable for tests
 OPENBAO_ROOT_TOKEN_ENTRY="${OPENBAO_ROOT_TOKEN_ENTRY:-homelab/vault/recovery-keys}"
 # How a node reaches its own API (HOMELAB-55 put every listener on TLS), and how the
@@ -23,16 +26,24 @@ say() { echo "$*" >&2; }
 NODE=""
 LOGGED_IN=0
 
+ssh_() {
+  if [[ -n "$OPENBAO_SSH_JUMP" ]]; then
+    "$OPENBAO_SSH" -J "$OPENBAO_SSH_JUMP" "$@"
+  else
+    "$OPENBAO_SSH" "$@"
+  fi
+}
+
 on_node() {
   # shellcheck disable=SC2029  # expanding on the client side is the point
-  "$OPENBAO_SSH" "${OPENBAO_SSH_USER}@${NODE}" "$(printf '%q ' "$@")"
+  ssh_ "${OPENBAO_SSH_USER}@${NODE}" "$(printf '%q ' "$@")"
 }
 # SSH to a vault node other than the active one ($NODE stays the active node for bao_).
 on_host() {
   local host="$1"
   shift
   # shellcheck disable=SC2029  # expanding on the client side is the point
-  "$OPENBAO_SSH" "${OPENBAO_SSH_USER}@${host}" "$(printf '%q ' "$@")"
+  ssh_ "${OPENBAO_SSH_USER}@${host}" "$(printf '%q ' "$@")"
 }
 # shellcheck disable=SC2086  # OPENBAO_NODE_ENV holds VAR=value words
 bao_() { on_node env $OPENBAO_NODE_ENV bao "$@"; }
