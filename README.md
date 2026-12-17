@@ -568,6 +568,8 @@ If your password store is a git repository, `pass git push` afterwards. Either w
 
 `apply` and `credentials` use the root token in the same way as `pki/openbao-pki.sh`: over SSH to the active node's localhost, token piped from `pass` and removed on exit. Run them from a plain terminal. `check` uses only the AppRole credentials.
 
+**Off the LAN**, the root-token scripts that source `openbao/lib.sh` (`openbao-auth.sh apply`/`credentials`, `k8s-auth.sh`, `kv-seed-random.sh`, `eso-check.sh`) reach the nodes through a jump host: `export OPENBAO_SSH_JUMP=root@192.168.40.58` (pve-03, which Tailscale routes to). The vault VMs accept SSH from VLAN 40. `check` and `with-approle.sh` still need VLAN 10, because AppRole logins only work from there. `pki/openbao-pki.sh` has its own SSH settings and doesn't read this variable.
+
 | AppRole | Policy (`openbao/policies/`) | Reads | Token | Logs in from |
 |---|---|---|---|---|
 | `terraform` | `terraform-provisioner` | `secret/terraform/*` | 1h, 4h max | `192.168.10.0/24` |
