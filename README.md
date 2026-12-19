@@ -43,7 +43,7 @@ homelab-infra/
 ├── openbao/lib.sh                   # shared helpers: SSH to the active node, root login, AppRole login
 ├── openbao/with-approle.sh          # runs one command with a short-lived AppRole token (Ansible, scripts)
 ├── openbao/kv-seed-random.sh        # writes a generated secret into KV once, unseen (RKE2 join token)
-├── openbao/kv-put-prompt.sh        # writes pasted secrets (vendor keys) into KV from a hidden prompt
+├── openbao/kv-put-prompt.sh         # writes pasted secrets (vendor keys) into KV from a hidden prompt
 ├── openbao/policies/                # the AppRole policies, applied by openbao-auth.sh
 ├── kube/pass-credential.sh          # kubectl exec credential plugin: the client certificate from pass
 ├── kube/with-kubeconfig.sh          # runs one command with a cluster's whole kubeconfig from pass
