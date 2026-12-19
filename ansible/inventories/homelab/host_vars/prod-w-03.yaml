@@ -1,0 +1,5 @@
+---
+# Guest 204 on pve-01. Dedicated to big-mvp dev and staging (HOMELAB-123, big-mvp ADR 0027
+# §5): labelled and tainted workload=bigmvp. Only bigmvp-dev, bigmvp-staging and their
+# cloudflared tolerate it. The runners (ci-01) and the harness (agents-01) are VMs, not pods.
+rke2_dedicated_workload: bigmvp

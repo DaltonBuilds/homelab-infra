@@ -59,9 +59,24 @@ spec:
 
     # The operator registers Cilium's CRDs; agents wait for it. Like the agent, it tolerates
     # every taint, so it runs on the control plane (CriticalAddonsOnly) before any worker
-    # exists. The chart's default list lacks CriticalAddonsOnly.
+    # exists. The chart's default list lacks CriticalAddonsOnly. That also tolerates a
+    # dedicated worker's workload taint (HOMELAB-123), so a node affinity keeps it off
+    # those; the anti-affinity is the chart's default, which setting affinity replaces.
     operator:
       replicas: 2
       rollOutPods: true
       tolerations:
         - operator: Exists
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: workload
+                    operator: DoesNotExist
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  io.cilium/app: operator
+              topologyKey: kubernetes.io/hostname
