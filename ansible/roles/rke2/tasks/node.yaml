@@ -1,0 +1,90 @@
+---
+# HOMELAB-123: a dedicated worker. config.yaml carries its label and taint, but RKE2 applies
+# node-taint only when a node registers, so a running node gets them here, from the server.
+# Then pods already on the node that don't tolerate the taint are evicted (the Eviction API,
+# so a PodDisruptionBudget is honoured); their controllers recreate them on other workers.
+- name: Refuse a dedicated control plane
+  ansible.builtin.assert:
+    that:
+      - rke2_type == 'agent'
+    fail_msg: rke2_dedicated_workload is for workers; {{ inventory_hostname }} is the server.
+    quiet: true
+
+- name: Set the label and taint on the live node
+  delegate_to: "{{ rke2_server_host }}"
+  environment:
+    KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+  block:
+    - name: Read the node
+      ansible.builtin.command:
+        argv: ["{{ rke2_kubectl }}", get, node, "{{ inventory_hostname }}", -o, json]
+      register: rke2_node
+      changed_when: false
+      check_mode: false
+
+    - name: Label the node
+      ansible.builtin.command:
+        argv: ["{{ rke2_kubectl }}", label, node, "{{ inventory_hostname }}", "{{ rke2_dedicated_label }}", --overwrite]
+      when: node.metadata.labels.workload | default('') != rke2_dedicated_workload
+      changed_when: true
+      vars:
+        node: "{{ rke2_node.stdout | from_json }}"
+
+    - name: Taint the node
+      ansible.builtin.command:
+        argv: ["{{ rke2_kubectl }}", taint, node, "{{ inventory_hostname }}", "{{ rke2_dedicated_taint }}", --overwrite]
+      when: >-
+        node.spec.taints | default([]) | selectattr('key', 'eq', 'workload')
+        | selectattr('effect', 'eq', 'NoSchedule') | map(attribute='value') | list != [rke2_dedicated_workload]
+      changed_when: true
+      vars:
+        node: "{{ rke2_node.stdout | from_json }}"
+
+    - name: Read the node's pods
+      ansible.builtin.command:
+        argv: ["{{ rke2_kubectl }}", get, pods, -A, --field-selector, "spec.nodeName={{ inventory_hostname }}", -o, json]
+      register: rke2_node_pods
+      changed_when: false
+      check_mode: false
+
+    - name: Find pods that don't belong here
+      ansible.builtin.include_tasks: strays.yaml
+      vars:
+        rke2_strays_nodes: "{{ {inventory_hostname: rke2_dedicated_workload} }}"
+        rke2_strays_pods: "{{ (rke2_node_pods.stdout | from_json)['items'] }}"
+
+    - name: Evict them
+      ansible.builtin.command:
+        argv:
+          - "{{ rke2_kubectl }}"
+          - create
+          - --raw
+          - /api/v1/namespaces/{{ item.split('/')[0] }}/pods/{{ item.split('/')[1] }}/eviction
+          - -f
+          - "-"
+        stdin: >-
+          {{ {'apiVersion': 'policy/v1', 'kind': 'Eviction',
+              'metadata': {'name': item.split('/')[1], 'namespace': item.split('/')[0]}} | to_json }}
+      loop: "{{ rke2_strays }}"
+      changed_when: true
+
+    # Their replacements start on other workers (image pulls included). Wait until every
+    # Deployment and StatefulSet has its replicas again, so verify.yaml doesn't race them.
+    - name: Wait for the evicted pods' replacements
+      ansible.builtin.shell: |
+        set -euo pipefail
+        {{ rke2_kubectl }} get deploy,sts -A -o json | python3 -c '
+        import json, sys
+        for w in json.load(sys.stdin)["items"]:
+            want = w["spec"].get("replicas", 1)
+            if w["status"].get("availableReplicas", 0) < want:
+                print(w["kind"], w["metadata"]["namespace"] + "/" + w["metadata"]["name"])
+        '
+      args:
+        executable: /bin/bash
+      register: rke2_node_unavailable
+      until: rke2_node_unavailable.stdout == ''
+      retries: 30
+      delay: 10
+      changed_when: false
+      when: rke2_strays | length > 0

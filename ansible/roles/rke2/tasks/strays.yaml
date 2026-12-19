@@ -1,0 +1,22 @@
+---
+# HOMELAB-123. Sets rke2_strays: pods on a dedicated node that don't belong there. A pod
+# belongs if it tolerates that node's workload taint by name; a blanket toleration (such
+# as cilium-operator's) doesn't count. DaemonSet pods (Cilium, csi-nfs-node) belong on
+# every node and are left out, as are finished pods.
+# Inputs: rke2_strays_nodes {node: workload}, rke2_strays_pods (a list of pods).
+- name: Find pods that don't belong on their dedicated node
+  ansible.builtin.set_fact:
+    # ["namespace/name", ...]
+    rke2_strays: >-
+      {% set out = [] %}{% for p in rke2_strays_pods
+           if p.spec.nodeName | default('') in rke2_strays_nodes
+           and p.status.phase in ['Pending', 'Running']
+           and p.metadata.ownerReferences | default([]) | selectattr('kind', 'eq', 'DaemonSet') | list == [] %}{%
+        set ns = namespace(ok=false) %}{%
+        for t in p.spec.tolerations | default([])
+             if t.key | default('') == 'workload'
+             and t.effect | default('') in ['', 'NoSchedule']
+             and (t.operator | default('') == 'Exists' or t.value | default('') == rke2_strays_nodes[p.spec.nodeName]) %}{%
+          set ns.ok = true %}{% endfor %}{%
+        if not ns.ok %}{% set _ = out.append(p.metadata.namespace ~ '/' ~ p.metadata.name) %}{% endif %}{%
+      endfor %}{{ out }}

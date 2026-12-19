@@ -42,6 +42,20 @@ rke2_tls_san:
 rke2_server_taints:
   - CriticalAddonsOnly=true:NoExecute
 
+# HOMELAB-123: a worker kept for one workload. Set it in host_vars (prod-w-03: bigmvp). The
+# node is labelled and tainted workload=<name>:NoSchedule; only pods that tolerate the
+# taint and select the label run there. RKE2 reads node-label and node-taint only when a
+# node registers, so tasks/node.yaml also sets them on the live Node, and moves pods that
+# were already there. Removing one is maintenance: delete the taint and label by hand.
+rke2_dedicated_workload: ""
+rke2_dedicated_label: "{{ 'workload=' ~ rke2_dedicated_workload if rke2_dedicated_workload else '' }}"
+rke2_dedicated_taint: "{{ rke2_dedicated_label ~ ':NoSchedule' if rke2_dedicated_workload else '' }}"
+# {node: workload} for every dedicated homelab_prod node, for verify.yaml.
+rke2_dedicated_nodes: >-
+  {% set out = {} %}{% for h in groups['homelab_prod']
+     if hostvars[h].rke2_dedicated_workload | default('') %}{%
+     set _ = out.update({h: hostvars[h].rke2_dedicated_workload}) %}{% endfor %}{{ out }}
+
 # etcd snapshots: RKE2's defaults, set explicitly so they're on record. Twice a day,
 # five kept, under /var/lib/rancher/rke2/server/db/snapshots. 1.11 copies them off.
 rke2_etcd_snapshot_cron: "0 */12 * * *"
@@ -93,6 +107,26 @@ rke2_verify_dns_pod:
       - name: nslookup
         image: "{{ rke2_verify_image }}"
         args: [nslookup, kubernetes.default.svc.cluster.local]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+# HOMELAB-123: two pods that select a dedicated node. Only the one that tolerates its taint
+# may run; verify.yaml sets the node's workload in the nodeSelector and the toleration.
+rke2_verify_dedicated_pod:
+  apiVersion: v1
+  kind: Pod
+  spec:
+    restartPolicy: Never
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      seccompProfile:
+        type: RuntimeDefault
+    containers:
+      - name: noop
+        image: "{{ rke2_verify_image }}"
+        args: ['true']
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:

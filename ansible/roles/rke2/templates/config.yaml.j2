@@ -7,6 +7,12 @@ node-name: {{ inventory_hostname }}
 # The Proxmox node the VM runs on (tofu/guests.yaml), so spreading by zone spreads hosts.
 node-label:
   - topology.kubernetes.io/zone={{ rke2_zone }}
+{% if rke2_dedicated_workload %}
+  - {{ rke2_dedicated_label }}
+# Only {{ rke2_dedicated_workload }} runs here (HOMELAB-123).
+node-taint:
+  - {{ rke2_dedicated_taint }}
+{% endif %}
 profile: {{ rke2_profile }}
 {% if rke2_type == 'server' %}
 write-kubeconfig-mode: "0600"
