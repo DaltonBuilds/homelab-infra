@@ -7,9 +7,9 @@ This repository implements homelab automation. Design and acceptance criteria li
 - Baseline spec: `../homelab-odyssey/docs/build/proxmox-baseline.md`
 - Decision: ADR-013 in `../homelab-odyssey/docs/build/01-adrs.md`
 
-## Current work: the fast path
+## Current work
 
-Until [HOMELAB-116](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-116) is Done, work follows `../homelab-odyssey/docs/build/fast-path.md`, which takes Tier 0 0.11 through to a usable homelab-prod RKE2 cluster. Pick the first epic in its order table that isn't Done, and keep to that epic's in/out scope. Deferred items (Transit, SSH OTP, homelab-dev/mgmt, Garage, Harbor, and others) wait unless the owner asks. Don't upgrade OpenBao past 2.6.x before HOMELAB-71.
+The fast path finished on 2026-12-19 ([HOMELAB-116](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-116)): homelab-prod runs Forgejo, deployed through homelab-gitops, with backups to Garage and a timed restore check. For "what next", start from "Recommended order to resume" in `../homelab-odyssey/docs/build/fast-path.md` and check the live tracker. Confirm with the owner before starting a deferred item (Transit, SSH OTP, homelab-dev/mgmt, Harbor, and others). Don't upgrade OpenBao past 2.6.x before HOMELAB-71.
 
 ## Hosts
 
