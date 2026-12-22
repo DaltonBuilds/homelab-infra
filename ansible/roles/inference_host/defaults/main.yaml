@@ -1,0 +1,63 @@
+---
+# Bare-metal inference server on Rocky Linux 10: the NVIDIA driver, vLLM's
+# OpenAI-compatible API in a podman container (Quadlet) and one GPU through CDI. The OS,
+# admin user and SSH key are installed by hand; everything after is this role. Nothing
+# here reboots: a fresh driver install stops the play and asks for one.
+
+# Pinned driver (open kernel modules, CUDA repository). Installed on a fresh host, never
+# changed on a running one. The vLLM image's CUDA needs 580 or newer.
+inference_host_driver_version: 620.70.10
+
+# Held at their installed version (dnf versionlock). Names as `rpm -qa` shows them.
+inference_host_driver_packages:
+  - kmod-nvidia-open-dkms
+  - nvidia-driver-common
+  - nvidia-driver-cuda
+  - nvidia-driver-cuda-libs
+  - nvidia-kmod-common
+  - nvidia-modprobe
+  - nvidia-persistenced
+
+# NVIDIA's container toolkit repository (nvidia-ctk and the CDI refresh service).
+inference_host_toolkit_repo: https://nvidia.github.io/libnvidia-container/stable/rpm/$basearch
+inference_host_toolkit_gpgkey: https://nvidia.github.io/libnvidia-container/gpgkey
+
+# Pinned release, never a floating tag. Changing it restarts the server.
+inference_host_vllm_image: docker.io/vllm/vllm-openai:v0.35.0
+inference_host_port: 8000
+
+# Model weights (Hugging Face cache) on the NVMe root filesystem.
+inference_host_model_dir: /srv/models/huggingface
+inference_host_model: Qwen/Qwen3-Coder-Next-FP8
+# The name clients send as `model`; stays the same across quantizations.
+inference_host_served_model_name: qwen3-coder-next
+# FP8 weights take ~80 GB of the 96 GB, so the KV cache gets what's left. Lower the
+# context if vLLM refuses to start ("larger than the maximum number of tokens").
+inference_host_max_model_len: 131072
+inference_host_gpu_memory_utilization: 0.92
+# Sequences served at once. The model is hybrid (linear attention): each running sequence
+# holds one Mamba state block, and after the weights only ~630 fit. vLLM's default (1024)
+# fails startup ("exceeds available Mamba cache blocks"). A few agents need far fewer.
+inference_host_max_num_seqs: 32
+inference_host_extra_args:
+  - --enable-auto-tool-choice
+  - --tool-call-parser
+  - qwen3_coder
+
+# Install and configure everything, but leave the server stopped until the first run
+# has passed verify (the first start downloads ~80 GB of weights).
+inference_host_enabled: false
+
+# API key, supplied at execution time from the workstation's environment (never Git).
+# Empty means "keep what's on the host"; the first run must set it.
+inference_host_api_key: "{{ lookup('ansible.builtin.env', 'INFERENCE_API_KEY') }}"
+
+# SSH from management (VLAN 40) and the workstation (VLAN 10); everything else denied.
+inference_host_ssh_sources:
+  - 192.168.40.0/24
+  - 192.168.10.0/24
+# Who may call the API.
+inference_host_api_sources:
+  - {from: 192.168.60.40, comment: agents-01}
+  - {from: 192.168.60.41, comment: ci-01}
+  - {from: 192.168.10.0/24, comment: workstation}

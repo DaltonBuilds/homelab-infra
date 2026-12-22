@@ -61,6 +61,14 @@ all:
           ansible_host: 192.168.40.53
       vars:
         ansible_user: root
+    # Bare-metal inference server (Rocky Linux, one RTX Pro 6000). Not a Proxmox host and
+    # not created by OpenTofu: the OS and NVIDIA driver are installed by hand.
+    inference:
+      hosts:
+        gpu-01:
+          ansible_host: 192.168.40.105
+      vars:
+        ansible_user: dousley
     # HOMELAB-83/84: guests OpenTofu creates from tofu/guests.yaml. vm_baseline applies to both.
     tofu_vms:
       children:

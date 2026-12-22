@@ -181,16 +181,22 @@
   notify: Restart agent-harness
   ignore_errors: "{{ ansible_check_mode }}"
 
+# One line per secret, each written only when supplied, so a run can set one key and keep
+# the rest.
 - name: Write the secrets env file
-  ansible.builtin.copy:
-    content: |
-      HOSTED_LLM_API_KEY={{ agent_harness_openrouter_key }}
-      HARNESS_GH_APP_ID={{ agent_harness_gh_app_id }}
-    dest: /etc/agent-harness/secrets.env
+  ansible.builtin.lineinfile:
+    path: /etc/agent-harness/secrets.env
+    regexp: '^{{ item.name }}='
+    line: "{{ item.name }}={{ item.value }}"
+    create: true
     owner: root
     group: root
     mode: '0600'
-  when: agent_harness_openrouter_key | length > 0 and agent_harness_gh_app_id | length > 0
+  loop:
+    - {name: HOSTED_LLM_API_KEY, value: "{{ agent_harness_openrouter_key }}"}
+    - {name: HARNESS_GH_APP_ID, value: "{{ agent_harness_gh_app_id }}"}
+    - {name: LOCAL_LLM_API_KEY, value: "{{ agent_harness_local_llm_key }}"}
+  when: item.value | length > 0
   no_log: true
   notify: Restart agent-harness
 
@@ -219,6 +225,23 @@
     fail_msg: >-
       Secrets missing on {{ inventory_hostname }}. On the first run export
       AGENT_HARNESS_OPENROUTER_KEY, AGENT_HARNESS_GH_APP_ID and AGENT_HARNESS_GH_APP_KEY.
+  when: not ansible_check_mode
+
+# Names only, never values.
+- name: Read the secret names
+  ansible.builtin.command: /usr/bin/grep -oE '^[A-Z_]+=' /etc/agent-harness/secrets.env
+  register: agent_harness_secret_names
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Require every key the harness reads
+  ansible.builtin.assert:
+    that: item ~ '=' in agent_harness_secret_names.stdout_lines
+    fail_msg: >-
+      {{ item }} is missing from secrets.env on {{ inventory_hostname }}. Export
+      {{ agent_harness_secret_env[item] }} and run again.
+  loop: "{{ agent_harness_secret_env | list }}"
   when: not ansible_check_mode
 
 - name: Install the unit

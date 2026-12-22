@@ -1,0 +1,92 @@
+---
+# NVIDIA's EL10 steps (driver installation guide, Rocky Linux): CRB and EPEL, headers
+# for the running kernel (not kernel-devel-matched, below), the CUDA network repository, then the compute-only open-module
+# packages at inference_host_driver_version. Installs on a fresh host only: a different
+# driver already loaded fails the play, and a fresh install stops it for a reboot.
+
+- name: Read the loaded driver
+  ansible.builtin.command: /usr/bin/nvidia-smi --query-gpu=driver_version --format=csv,noheader
+  register: inference_host_loaded
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse to change a loaded driver
+  ansible.builtin.assert:
+    that: inference_host_loaded.stdout | trim == inference_host_driver_version
+    fail_msg: >-
+      gpu-01 runs driver {{ inference_host_loaded.stdout | trim }}, the role pins
+      {{ inference_host_driver_version }}. Changing it is a maintenance step: unlock,
+      upgrade, reboot, then update inference_host_driver_version.
+  when: inference_host_loaded.rc == 0
+
+- name: Enable CRB
+  community.general.dnf_config_manager:
+    name: crb
+    state: enabled
+
+- name: Install EPEL (dkms and its dependencies)
+  ansible.builtin.dnf:
+    name: epel-release
+
+- name: Read the running kernel
+  ansible.builtin.command: /usr/bin/uname -r
+  register: inference_host_kernel
+  changed_when: false
+  check_mode: false
+
+# Exactly the running kernel's version. NVIDIA's guide says kernel-devel-matched, but that
+# pulls in the newest kernel-core without its kernel-modules: the host then boots a kernel
+# with no onboard NIC driver and no NVIDIA module (gpu-01, 2026-12-20). A normal run never
+# installs a kernel. kernel-devel is installonly, so `dnf upgrade` adds the next one with
+# the next kernel and DKMS builds for it.
+- name: Install headers for the running kernel
+  ansible.builtin.dnf:
+    name:
+      - kernel-devel-{{ inference_host_kernel.stdout }}
+      - kernel-headers
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Add NVIDIA's CUDA repository
+  ansible.builtin.yum_repository:
+    name: cuda-rhel10-x86_64
+    description: cuda-rhel10-x86_64
+    baseurl: https://developer.download.nvidia.com/compute/cuda/repos/rhel10/x86_64
+    gpgkey: https://developer.download.nvidia.com/compute/cuda/repos/rhel10/x86_64/CDF6BA43.pub
+    gpgcheck: true
+    enabled: true
+    file: cuda-rhel10
+
+# The packages' own nouveau handling isn't documented, so say it here too. The initramfs
+# is rebuilt so nouveau can't load before the root filesystem is up.
+- name: Keep nouveau off the GPU
+  ansible.builtin.copy:
+    content: |
+      # Managed by homelab-infra inference_host.
+      blacklist nouveau
+      options nouveau modeset=0
+    dest: /etc/modprobe.d/blacklist-nouveau.conf
+    owner: root
+    group: root
+    mode: '0644'
+  register: inference_host_nouveau
+
+- name: Install the driver (compute only, open kernel modules)
+  ansible.builtin.dnf:
+    name:
+      - nvidia-driver-cuda-{{ inference_host_driver_version }}
+      - kmod-nvidia-open-dkms-{{ inference_host_driver_version }}
+  register: inference_host_driver_install
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Rebuild the initramfs
+  ansible.builtin.command: /usr/bin/dracut --force
+  when: inference_host_nouveau is changed or inference_host_driver_install is changed
+  changed_when: true
+
+- name: Stop for the reboot that loads the driver
+  ansible.builtin.fail:
+    msg: >-
+      Driver {{ inference_host_driver_version }} is installed but not loaded. Reboot
+      gpu-01 (sudo systemctl reboot), then run the play again.
+  when: inference_host_loaded.rc != 0 and not ansible_check_mode

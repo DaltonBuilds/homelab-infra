@@ -25,3 +25,12 @@ agent_harness_openrouter_key: "{{ lookup('ansible.builtin.env', 'AGENT_HARNESS_O
 agent_harness_gh_app_id: "{{ lookup('ansible.builtin.env', 'AGENT_HARNESS_GH_APP_ID') }}"
 # The PEM itself (not base64).
 agent_harness_gh_app_key: "{{ lookup('ansible.builtin.env', 'AGENT_HARNESS_GH_APP_KEY') }}"
+# The inference server's vLLM key (OpenBao secret/ansible/inference/gpu-01, field api_key),
+# for HARNESS_MODEL=local/coder.
+agent_harness_local_llm_key: "{{ lookup('ansible.builtin.env', 'AGENT_HARNESS_LOCAL_LLM_KEY') }}"
+
+# secrets.env lines the harness needs, and the variable that supplies each.
+agent_harness_secret_env:
+  HOSTED_LLM_API_KEY: AGENT_HARNESS_OPENROUTER_KEY
+  HARNESS_GH_APP_ID: AGENT_HARNESS_GH_APP_ID
+  LOCAL_LLM_API_KEY: AGENT_HARNESS_LOCAL_LLM_KEY

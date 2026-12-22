@@ -1,0 +1,153 @@
+---
+# Rocky Linux host, installed by hand with key-only SSH for the admin user. Installs the
+# pinned NVIDIA driver on a fresh host and then holds it; never upgrades it, never
+# touches the kernel, disks or network config, and never reboots.
+
+# Without a static name, NetworkManager takes one from reverse DNS, and the host is
+# `localhost` whenever the network is down.
+- name: Set the hostname
+  ansible.builtin.hostname:
+    name: "{{ inventory_hostname }}"
+
+- name: Install the NVIDIA driver
+  ansible.builtin.import_tasks: driver.yaml
+
+- name: Read the GPU and driver
+  ansible.builtin.command: >-
+    /usr/bin/nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
+  register: inference_host_gpu
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode or inference_host_loaded.rc == 0
+
+- name: Require one GPU on the pinned driver
+  ansible.builtin.assert:
+    that:
+      - inference_host_gpu.stdout_lines | length == 1
+      - inference_host_gpu.stdout.split(',')[1] | trim == inference_host_driver_version
+    fail_msg: nvidia-smi says {{ inference_host_gpu.stdout }}; expected one GPU on {{ inference_host_driver_version }}.
+  when: inference_host_gpu is not skipped
+
+# The CUDA repository is enabled, so a plain `dnf upgrade` would move the driver. Lock
+# the installed version; upgrading it is a maintenance step (unlock, upgrade, reboot).
+- name: Install the versionlock plugin
+  ansible.builtin.dnf:
+    name: python3-dnf-plugin-versionlock
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Lock the installed driver
+  community.general.dnf_versionlock:
+    name: "{{ inference_host_driver_packages }}"
+    state: present
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Keep the GPU initialized between requests
+  ansible.builtin.systemd_service:
+    name: nvidia-persistenced
+    enabled: true
+    state: started
+
+- name: Add NVIDIA's container toolkit repository
+  ansible.builtin.yum_repository:
+    name: nvidia-container-toolkit
+    description: nvidia-container-toolkit
+    baseurl: "{{ inference_host_toolkit_repo }}"
+    gpgkey: "{{ inference_host_toolkit_gpgkey }}"
+    # As NVIDIA's own .repo file: the metadata is signed, the packages aren't.
+    gpgcheck: false
+    repo_gpgcheck: true
+    enabled: true
+
+- name: Install podman, the toolkit and SELinux tooling
+  ansible.builtin.dnf:
+    name:
+      - podman
+      - container-selinux
+      - nvidia-container-toolkit
+      - python3-libselinux
+      - firewalld
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# The toolkit's refresh service writes /var/run/cdi/nvidia.yaml at boot and on driver
+# changes, so a driver upgrade doesn't leave a stale spec.
+- name: Keep the CDI spec current
+  ansible.builtin.systemd_service:
+    name: nvidia-cdi-refresh.path
+    enabled: true
+    state: started
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: Generate the CDI spec now
+  ansible.builtin.command: /usr/bin/nvidia-ctk cdi generate --output=/var/run/cdi/nvidia.yaml
+  args:
+    creates: /var/run/cdi/nvidia.yaml
+  ignore_errors: "{{ ansible_check_mode }}"
+
+# Lets confined containers open /dev/nvidia*, instead of turning labels off.
+- name: Allow containers to use devices under SELinux
+  ansible.posix.seboolean:
+    name: container_use_devices
+    state: true
+    persistent: true
+
+- name: Create the model cache
+  ansible.builtin.file:
+    path: "{{ inference_host_model_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Create the config directory
+  ansible.builtin.file:
+    path: /etc/vllm
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Check for an API key on the host
+  ansible.builtin.stat:
+    path: /etc/vllm/vllm.env
+  register: inference_host_env
+
+- name: Require an API key on the first run
+  ansible.builtin.assert:
+    that: inference_host_api_key | length > 0 or inference_host_env.stat.exists
+    fail_msg: Set INFERENCE_API_KEY in the environment for the first run.
+
+- name: Write the API key
+  ansible.builtin.copy:
+    content: |
+      VLLM_API_KEY={{ inference_host_api_key }}
+    dest: /etc/vllm/vllm.env
+    owner: root
+    group: root
+    mode: '0600'
+  when: inference_host_api_key | length > 0
+  no_log: true
+  notify: Restart vllm
+
+- name: Install the vLLM Quadlet unit
+  ansible.builtin.template:
+    src: vllm.container.j2
+    dest: /etc/containers/systemd/vllm.container
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd
+    - Restart vllm
+
+- name: Configure the firewall
+  ansible.builtin.import_tasks: firewall.yaml
+
+- name: Load the unit before starting it
+  ansible.builtin.meta: flush_handlers
+
+# Quadlet units are generated, so they can't be enabled: [Install] does that at boot.
+- name: Start or stop the server
+  ansible.builtin.systemd_service:
+    name: vllm
+    state: "{{ 'started' if inference_host_enabled | bool else 'stopped' }}"
+  ignore_errors: "{{ ansible_check_mode }}"

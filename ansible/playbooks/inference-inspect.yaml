@@ -1,0 +1,44 @@
+---
+# Read-only: what the hand install left on the inference server, before inference_host
+# adopts it. Changes nothing.
+#   ansible-playbook ansible/playbooks/inference-inspect.yaml
+- name: Inspect the inference server
+  hosts: inference
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Read the host's state
+      ansible.builtin.shell: "{{ item.value }}"
+      loop: "{{ checks | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      vars:
+        checks:
+          os: cat /etc/os-release; uname -r; hostnamectl --static
+          secure_boot: mokutil --sb-state 2>&1 || true
+          selinux: getenforce
+          gpu: nvidia-smi --query-gpu=name,driver_version,memory.total,pcie.link.gen.max,pcie.link.width.current --format=csv
+          cuda_version: nvidia-smi | sed -n 3p
+          persistenced: systemctl is-enabled nvidia-persistenced 2>&1 || true
+          nvidia_packages: rpm -qa | grep -iE 'nvidia|cuda|kmod' | sort
+          repos: dnf repolist --enabled
+          containers: (podman --version; docker --version; rpm -q nvidia-container-toolkit container-selinux) 2>&1 || true
+          cdi: nvidia-ctk cdi list 2>&1 || true
+          firewall: firewall-cmd --state && firewall-cmd --list-all
+          disks: lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS; df -h -x tmpfs -x devtmpfs
+          memory: free -g; swapon --show
+          network: ip -br addr
+          time: timedatectl show -p Timezone -p NTPSynchronized; systemctl is-active chronyd
+          updates: systemctl is-enabled dnf-automatic.timer 2>&1 || true; dnf versionlock list 2>&1 || true
+          listening: ss -tlnp
+      register: inference_inspect
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Show it
+      ansible.builtin.debug:
+        msg: "{{ item.item.key }} (rc {{ item.rc }}):\n{{ item.stdout }}\n{{ item.stderr }}"
+      loop: "{{ inference_inspect.results }}"
+      loop_control:
+        label: "{{ item.item.key }}"

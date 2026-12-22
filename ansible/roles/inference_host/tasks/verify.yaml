@@ -1,0 +1,62 @@
+---
+# Read-only. The host is set up; with inference_host_enabled, the API answers.
+
+- name: Read the host's state
+  ansible.builtin.command: "{{ item.value }}"
+  loop: "{{ checks | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    checks:
+      persistenced: /usr/bin/systemctl is-active nvidia-persistenced
+      locks: /usr/bin/dnf -q versionlock list
+      cdi: /usr/bin/nvidia-ctk cdi list
+      selinux: /usr/sbin/getsebool container_use_devices
+      firewall: /usr/bin/firewall-cmd --zone=public --list-services
+      gpu_in_container: >-
+        /usr/bin/podman run --rm --device nvidia.com/gpu=all --entrypoint nvidia-smi
+        {{ inference_host_vllm_image }} -L
+  register: inference_host_state
+  changed_when: false
+  failed_when: false
+
+- name: Index the results
+  ansible.builtin.set_fact:
+    st: "{{ dict(inference_host_state.results | map(attribute='item.key') | zip(inference_host_state.results)) }}"
+
+- name: Check the host
+  ansible.builtin.assert:
+    that:
+      - st.persistenced.stdout == 'active'
+      - inference_host_driver_packages | reject('in', st.locks.stdout) | list | length == 0
+      - "'nvidia.com/gpu=all' in st.cdi.stdout"
+      - st.selinux.stdout is search('--> on')
+      - "'ssh' not in st.firewall.stdout.split()"
+      - "'cockpit' not in st.firewall.stdout.split()"
+      - st.gpu_in_container.rc == 0
+      - "'GPU 0' in st.gpu_in_container.stdout"
+    fail_msg: inference_host setup differs on {{ inventory_hostname }}.
+
+- name: Wait for the model to load
+  ansible.builtin.uri:
+    url: http://127.0.0.1:{{ inference_host_port }}/health
+  register: inference_host_health
+  until: inference_host_health.status == 200
+  retries: 90
+  delay: 20
+  when: inference_host_enabled | bool
+
+- name: List the served models
+  ansible.builtin.uri:
+    url: http://127.0.0.1:{{ inference_host_port }}/v1/models
+    headers:
+      Authorization: Bearer {{ inference_host_api_key }}
+  register: inference_host_models
+  when: inference_host_enabled | bool and inference_host_api_key | length > 0
+  no_log: true
+
+- name: Check the served model
+  ansible.builtin.assert:
+    that: inference_host_served_model_name in (inference_host_models.json.data | map(attribute='id'))
+    fail_msg: vLLM is up but doesn't serve {{ inference_host_served_model_name }}.
+  when: inference_host_models is not skipped
