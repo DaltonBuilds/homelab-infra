@@ -1,0 +1,22 @@
+---
+# Inference server (gpu-01): podman, NVIDIA CDI, firewalld and vLLM. Run
+# inference-inspect.yaml first. The API key comes from the workstation's environment on
+# the first run (roles/inference_host/defaults).
+#   install, stopped:  INFERENCE_API_KEY=... ansible-playbook ansible/playbooks/inference.yaml
+#   start serving:     ... -e inference_host_enabled=true
+- name: Set up the inference server
+  hosts: inference
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Apply the role
+      ansible.builtin.import_role:
+        name: inference_host
+
+    # Check mode predicts changes it did not make, so post-change assertions would fail.
+    - name: Verify the inference server
+      ansible.builtin.include_role:
+        name: inference_host
+        tasks_from: verify
+      when: not ansible_check_mode

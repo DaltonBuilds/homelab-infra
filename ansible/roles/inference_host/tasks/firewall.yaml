@@ -1,0 +1,40 @@
+---
+- name: Run firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    enabled: true
+    state: started
+
+# Add the narrow rules before removing the open ones, so SSH never drops out.
+- name: Allow SSH from management and the workstation
+  ansible.posix.firewalld:
+    rich_rule: rule family="ipv4" source address="{{ item }}" service name="ssh" accept
+    zone: public
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ inference_host_ssh_sources }}"
+
+- name: Allow the API from its clients
+  ansible.posix.firewalld:
+    rich_rule: >-
+      rule family="ipv4" source address="{{ item.from }}"
+      port port="{{ inference_host_port }}" protocol="tcp" accept
+    zone: public
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ inference_host_api_sources }}"
+  loop_control:
+    label: "{{ item.comment }}"
+
+- name: Remove Rocky's open-to-all services
+  ansible.posix.firewalld:
+    service: "{{ item }}"
+    zone: public
+    permanent: true
+    immediate: true
+    state: disabled
+  loop:
+    - ssh
+    - cockpit

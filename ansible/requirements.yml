@@ -15,3 +15,6 @@ collections:
   # OpenBao KV lookups from the controller (HOMELAB-80). Needs hvac, pinned in mise.toml.
   - name: community.hashi_vault
     version: 7.1.0
+  # Rocky hosts (inference_host): firewalld.
+  - name: ansible.posix
+    version: 2.2.2
