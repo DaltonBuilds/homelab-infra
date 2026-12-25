@@ -1,5 +1,6 @@
 ---
-# HOMELAB-121: self-hosted GitHub Actions runners for big-mvp on ci-01 (pve-02, VLAN 60).
+# HOMELAB-121: self-hosted GitHub Actions runners for big-mvp on ci-01 (pve-02) and ci-02
+# (pve-07), VLAN 60.
 # Run pve-guest-assets.yaml, `tofu/tofu.sh agents apply` and vm-baseline.yaml first.
 # Registering a new runner needs the workstation's `gh` signed in as a big-mvp admin.
 #   ansible-playbook ansible/playbooks/gh-runners.yaml --check --diff

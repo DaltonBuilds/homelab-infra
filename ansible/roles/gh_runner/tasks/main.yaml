@@ -55,7 +55,7 @@
   ignore_errors: "{{ ansible_check_mode }}"
 
 # In the docker group, so jobs can start service containers. That makes a job root on
-# this VM; ci-01 holds nothing but the runners' own credentials for that reason.
+# this VM; a ci host holds nothing but the runners' own credentials for that reason.
 - name: Create the runner user
   ansible.builtin.user:
     name: "{{ gh_runner_user }}"
@@ -125,14 +125,15 @@
         group: "{{ gh_runner_user }}"
       loop: "{{ gh_runner_new }}"
 
-    # Needs a workstation `gh` signed in as a repository admin. Valid for one hour.
+    # Needs a workstation `gh` signed in as a repository admin. Valid for one hour. One per
+    # host, not run_once: run_once evaluates the block's `when` on the first host only, so
+    # a fully registered ci-01 would skip the token for a new ci-02.
     - name: Mint a registration token on the workstation
       ansible.builtin.command: >-
         gh api --method POST repos/{{ gh_runner_repo }}/actions/runners/registration-token
         --jq .token
       delegate_to: localhost
       become: false
-      run_once: true
       changed_when: false
       no_log: true
       register: gh_runner_token
