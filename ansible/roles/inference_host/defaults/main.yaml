@@ -60,4 +60,5 @@ inference_host_ssh_sources:
 inference_host_api_sources:
   - {from: 192.168.60.40, comment: agents-01}
   - {from: 192.168.60.41, comment: ci-01}
+  - {from: 192.168.60.42, comment: ci-02}
   - {from: 192.168.10.0/24, comment: workstation}

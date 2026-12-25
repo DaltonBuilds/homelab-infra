@@ -33,7 +33,7 @@ homelab-infra/
 │       ├── rke2/                    # homelab-prod: pinned RKE2 server/agents, CIS profile, Cilium values
 │       ├── kubeconfig/              # homelab-prod admin kubeconfig from prod-cp-01 into pass
 │       ├── snapshots/               # OpenBao Raft and RKE2 etcd snapshots to nfs-01, and their checks
-│       ├── gh_runner/               # self-hosted GitHub Actions runners for big-mvp on ci-01
+│       ├── gh_runner/               # self-hosted GitHub Actions runners for big-mvp on ci-01/02
 │       └── inference_host/          # gpu-01: NVIDIA driver, podman, CDI, firewalld and vLLM (Rocky, bare metal)
 ├── gcp/vault-kms.sh                 # GCP KMS key + service account for OpenBao auto-unseal
 ├── pki/root-ca.sh                   # offline root CA ceremony: create, sign the intermediate, safe copy
@@ -812,7 +812,7 @@ mise exec -- ansible-playbook ansible/playbooks/snapshots-verify.yaml         # 
 
 ## GitHub Actions runners
 
-`playbooks/gh-runners.yaml` (role `gh_runner`, [HOMELAB-121](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-121)) runs self-hosted runners for the private `big-mvp` repo on `ci-01` (guest 141, pve-02, VLAN 60, 192.168.60.41). Public repos keep GitHub's hosted runners: those are free, and a self-hosted runner on a public repo would run fork pull requests on homelab hardware.
+`playbooks/gh-runners.yaml` (role `gh_runner`, [HOMELAB-121](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-121)) runs self-hosted runners for the private `big-mvp` repo on `ci-01` (guest 141, pve-02, VLAN 60, 192.168.60.41, 2 slots) and `ci-02` (guest 142, pve-07, VLAN 60, 192.168.60.42, 3 slots). Public repos keep GitHub's hosted runners: those are free, and a self-hosted runner on a public repo would run fork pull requests on homelab hardware.
 
 ```sh
 mise exec -- ansible-playbook ansible/playbooks/pve-guest-assets.yaml --limit pve-02 --diff
@@ -824,9 +824,30 @@ mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --diff       # i
 gh variable set CI_RUNNER --body big-mvp -R DaltonBuilds/big-mvp             # big-mvp jobs move to ci-01
 ```
 
-- **Why a VM of its own.** big-mvp's jobs start Postgres as a `services:` container, so each runner needs the Docker socket, and with it root on its host. `ci-01` holds nothing but the runners' own credentials. It's on VLAN 60 with agents-01, because it runs agent-written code, but not on agents-01, which holds the harness's GitHub App and OpenRouter keys. ARC on homelab-prod would need privileged pods under the CIS profile's Pod Security on the prod VLAN.
-- **Runners.** `gh_runner_count` (3) services `gh-runner@ci-01-N`, user `ghrunner` (in the `docker` group), each in `/opt/actions-runner/ci-01-N` with the label `big-mvp`. They're persistent: the tool cache and pulled images stay between jobs, and `actions/checkout` cleans the workspace. The installer is the pinned `gh_runner_version` (SHA256 checked); after that each runner updates itself, as GitHub requires.
-- **Registration.** Only a runner without a `.runner` file is registered, with a one-hour token the play mints through the workstation's `gh` (signed in as a big-mvp admin). The token isn't written to the VM or the log. To re-register a runner, remove it under the repo's Settings → Actions → Runners, delete its directory on ci-01 and run the play again. The play never deregisters or deletes a runner, so lowering `gh_runner_count` leaves the extra ones to remove by hand.
+Adding `ci-02` (pve-07 already has the guest assets and VLAN 60, from agents-01):
+
+```sh
+tofu/tofu.sh agents plan                                                     # adds ci-02 only
+tofu/tofu.sh agents apply
+mise exec -- ansible-playbook ansible/playbooks/vm-baseline.yaml --limit ci-02 --diff
+mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --check --diff
+mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --diff       # registers ci-02-1..3
+mise exec -- ansible-playbook ansible/playbooks/inference.yaml --check --diff  # gpu-01 allows ci-02's API calls
+mise exec -- ansible-playbook ansible/playbooks/inference.yaml --diff
+```
+
+Then take ci-01 from 3 slots to 2 (`host_vars/ci-01.yaml`). The play never removes a runner, so by hand, once `ci-01-3` is idle:
+
+```sh
+ssh dalton@192.168.60.41 'sudo systemctl disable --now gh-runner@ci-01-3'
+gh api -X DELETE repos/DaltonBuilds/big-mvp/actions/runners/$(gh api repos/DaltonBuilds/big-mvp/actions/runners --jq '.runners[] | select(.name=="ci-01-3") | .id')
+ssh dalton@192.168.60.41 'sudo rm -rf /opt/actions-runner/ci-01-3'
+```
+
+- **Why VMs of their own.** big-mvp's jobs start Postgres as a `services:` container, so each runner needs the Docker socket, and with it root on its host. A ci host holds nothing but the runners' own credentials. They're on VLAN 60 with agents-01, because they run agent-written code, but not on agents-01, which holds the harness's GitHub App and OpenRouter keys. ARC on homelab-prod would need privileged pods under the CIS profile's Pod Security on the prod VLAN.
+- **Runners.** `gh_runner_count` services `gh-runner@<host>-N` (3 by default, 2 on ci-01), user `ghrunner` (in the `docker` group), each in `/opt/actions-runner/<host>-N` with the label `big-mvp`. GitHub sends a job to any idle runner with the label, on either host.
+- **Sizing.** A slot runs one job, but the jobs are CPU-bound: when three slots shared ci-01's 4 cores, big-mvp's verify took 6 min alone, 10 min beside one other heavy job and 16 min beside two. Add cores, not slots on the same cores. ci-02 is on pve-07 for its faster, free cores; it has 12 GiB so prod-gpu-01 keeps ~22 GiB of pve-07 (see agents-01 in `tofu/guests.yaml`). They're persistent: the tool cache and pulled images stay between jobs, and `actions/checkout` cleans the workspace. The installer is the pinned `gh_runner_version` (SHA256 checked); after that each runner updates itself, as GitHub requires.
+- **Registration.** Only a runner without a `.runner` file is registered, with a one-hour token the play mints through the workstation's `gh` (signed in as a big-mvp admin). The token isn't written to the VM or the log. To re-register a runner, remove it under the repo's Settings → Actions → Runners, delete its directory on its host and run the play again. The play never deregisters or deletes a runner, so lowering `gh_runner_count` leaves the extra ones to remove by hand.
 - **Disk.** `gh-runner-prune.timer` removes Docker images and build cache unused for 7 days, weekly.
 - **Ports.** A service container's published port (Postgres on 5432) bypasses UFW and is reachable from VLAN 60 while a job runs. It holds synthetic test data only.
 - **Checks.** After every run the play checks that Docker, `gh` and the prune timer are in place, each runner's service is active, and GitHub lists every runner online with the label.
