@@ -12,9 +12,3 @@
       ansible.builtin.include_role:
         name: pve_network
         tasks_from: verify
-
-    - name: Verify GPU passthrough on explicitly enabled hosts
-      ansible.builtin.include_role:
-        name: pve_gpu
-        tasks_from: verify
-      when: pve_gpu_passthrough_enabled | default(false) | bool

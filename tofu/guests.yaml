@@ -119,9 +119,8 @@ guests:
         size_gb: 500
 
   # agents: the agent-harness dispatcher and its per-task Docker sandboxes (agent_harness
-  # role). On pve-07 (24 threads, 64 GiB) beside ci-02 and the future prod-gpu-01 VM
-  # (ADR-011), which needs its RAM pinned for GPU passthrough: 64 - ~6 ARC - ~3 Proxmox
-  # - 20 here - 12 ci-02 - 1 garage-01 leaves ~22 GiB for it.
+  # role). On pve-07 (24 threads, 64 GiB) beside ci-02 and garage-01: 64 - ~6 ARC - ~3
+  # Proxmox - 20 here - 12 ci-02 - 1 garage-01 leaves ~22 GiB free.
   # VLAN 60 keeps model-written code off the platform and prod VLANs. 200G holds the
   # worktrees, image and the shared Go/npm caches.
   agents-01:
@@ -158,7 +157,7 @@ guests:
   # Second runner VM for big-mvp: on one VM, verify took 6 min alone, 10 min beside one other
   # heavy job and 16 min beside two, because three slots shared ci-01's 4 cores. pve-07's
   # Ryzen 9 7900X is much faster per core and had ~14 threads free. Its own VM, not
-  # agents-01, for the reason given at ci-01. 12 GiB keeps prod-gpu-01's RAM budget (see agents-01).
+  # agents-01, for the reason given at ci-01.
   ci-02:
     environment: agents
     node: pve-07

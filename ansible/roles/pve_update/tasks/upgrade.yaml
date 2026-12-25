@@ -32,17 +32,6 @@
       Guests {{ pve_update_running_guests | join(', ') }} are running and would be shut down by the reboot.
       Stop or move them, or set pve_update_allow_running_guests=true.
 
-- name: Check for an unfinished GPU initramfs rebuild
-  ansible.builtin.stat:
-    path: /etc/initramfs-tools/.homelab-gpu-rebuild-pending
-  register: pve_update_gpu_pending
-
-- name: Refuse to update over an unfinished GPU initramfs rebuild
-  ansible.builtin.assert:
-    that:
-      - not pve_update_gpu_pending.stat.exists
-    fail_msg: Run pve-gpu-configure.yaml to finish the pending initramfs rebuild first.
-
 - name: Refresh package lists, treating signature and repository warnings as errors
   ansible.builtin.command: /usr/bin/apt-get update --error-on=any
   changed_when: false
