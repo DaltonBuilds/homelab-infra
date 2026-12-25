@@ -16,14 +16,6 @@
         tasks_from: verify
       when: not ansible_check_mode
 
-    - name: Verify GPU passthrough after updating
-      ansible.builtin.include_role:
-        name: pve_gpu
-        tasks_from: verify
-      when:
-        - not ansible_check_mode
-        - pve_gpu_passthrough_enabled | default(false) | bool
-
 - name: Report version alignment across the updated hosts
   hosts: pve
   gather_facts: false

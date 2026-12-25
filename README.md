@@ -21,7 +21,6 @@ homelab-infra/
 │       ├── pve_baseline/            # fleet APT, time, local storage content, notification checks and verification
 │       ├── pve_update/              # gated one-host-at-a-time upgrade and reboot
 │       ├── pve_network/             # declared /etc/network/interfaces with automatic rollback
-│       ├── pve_gpu/                 # pve-07 GPU inspect, preflight, configure, verify
 │       ├── pve_guest_assets/        # cloud image and cloud-init snippets for OpenTofu guests (tofu/guests.yaml)
 │       ├── lxc_baseline/            # OpenTofu's LXCs: key-only root SSH, updates, root CA, nftables
 │       ├── garage/                  # Garage S3 and Caddy (TLS over ACME) on garage-01, buckets and keys
@@ -113,10 +112,10 @@ mise exec -- ansible-playbook ansible/playbooks/pve-update.yaml -e pve_update_ma
 `pve-update.yaml` aligns versions by upgrading every host to the latest packages in the same session, one host at a time. For each host it:
 
 1. runs the baseline preflight (identity, quorate cluster with all votes) and requires the maintenance acknowledgement;
-2. stops if guests are running, because a reboot shuts them down. Stop or move them, or pass `-e pve_update_allow_running_guests=true` to accept the shutdown. It also stops if a GPU initramfs rebuild is pending;
+2. stops if guests are running, because a reboot shuts them down. Stop or move them, or pass `-e pve_update_allow_running_guests=true` to accept the shutdown;
 3. runs `apt-get update --error-on=any` and `apt-get dist-upgrade` without prompts, keeping local configuration files;
 4. reboots only if the running kernel is older than the newest installed one or a package requested it, then waits for SSH, `pve-cluster`, `pveproxy` and full quorum;
-5. runs `pve-verify.yaml`'s checks, including GPU verification on pve-07, before moving to the next host.
+5. runs `pve-verify.yaml`'s checks before moving to the next host.
 
 It ends by reporting each host's `pveversion` and whether they all match. Run it across all hosts in one session so they land on the same versions; a `--limit` run updates only those hosts.
 
@@ -146,37 +145,6 @@ Guests that were running when VLAN filtering was turned on keep only VID 1 on th
 To add a VLAN later, for example 70, add it to the host's `pve_network_bridge_vids` after the switch trunks it, then run the playbook for that host.
 
 **NIC offloads ([HOMELAB-120](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-120)).** pve-01 to pve-06 use the onboard Intel I219 (`e1000e`). With TCP and generic segmentation offload (TSO, GSO) on, it hangs under sustained guest traffic. The kernel logs `e1000e … nic0: Detected Hardware Unit Hang` every two seconds, and the host stays off the network until a reboot. On 2026-12-04/06 this took down pve-05, pve-04 and pve-06 in turn, each running a homelab-prod node. `pve_network_bridge_port_offloads_off: [tso, gso]` (group_vars; pve-07's Broadcom `bnxt_en` overrides it with `[]`) puts a `post-up ethtool -K nic0 tso off gso off` on the port's stanza. The play switches the offloads off on the running port after the reload, and verification fails if any of them is still on. To look for hangs: `journalctl -k -b -1 | grep -c 'Hardware Unit Hang'`.
-
-## pve-07 GPU adoption
-
-The hardware IDs and ARC observation in `ansible/inventories/homelab/host_vars/pve-07.yaml` come from HOMELAB-11's verified 2026-09-27 implementation. Inspect the current host before adopting them. The role checks PCI addresses/IDs, IOMMU isolation, ASPEED framebuffer availability and the observed **6647971840-byte ARC cap**; it never changes that cap or kernel arguments. Hardware/console differences stop the play for review.
-
-Read-only inspection includes active drivers, IOMMU group members, VFIO configuration files, boot configuration, loaded modules and ARC state:
-
-```sh
-mise exec -- ansible-playbook ansible/playbooks/pve-inspect.yaml --limit pve-07
-mise exec -- ansible-playbook ansible/playbooks/pve-verify.yaml --limit pve-07
-```
-
-On GPU hosts, `pve-verify.yaml` also checks runtime binding and persistent module/binding/blacklist configuration. Read-only GPU commands run even in check mode. Reports contain host configuration; keep captured output out of Git and review it before sharing.
-
-Review the configuration diff without changing files:
-
-```sh
-mise exec -- ansible-playbook ansible/playbooks/pve-gpu-configure.yaml --check --diff
-```
-
-After reviewing inspection and diff, save affected files off-host, establish local console access, inspect running guests and confirm cluster quorum/headroom. The dedicated play requires this acknowledgement for an actual change:
-
-```sh
-mise exec -- ansible-playbook ansible/playbooks/pve-gpu-configure.yaml --diff -e pve_gpu_maintenance_confirmed=true
-```
-
-The play manages the two dedicated `homelab-gpu-vfio.conf` files and preserves unrelated entries in `/etc/initramfs-tools/modules`. An initramfs handler runs only when notified by changes; check mode shows predicted file changes but does not regenerate boot images. Per-file backups are created on change. Inspect other modprobe/modules-load files for conflicting rules during adoption; the role does not erase them.
-
-Reboot separately through one-host maintenance, then rerun verification and check UI/SSH, quorum and ZFS health. A second configuration run should have no changes. If initramfs regeneration fails, do not reboot: fix the error and rerun the play to process the pending marker. The role never unloads/rebinds a live device, reboots, installs NVIDIA drivers or attaches a GPU to a guest. Guest attachment belongs to future OpenTofu provisioning; guest drivers/CUDA validation are separate.
-
-For rollback, restore the current run's backed-up files (or remove dedicated files newly created by that run), restore the complete original initramfs module list, regenerate initramfs successfully and reboot during maintenance. The older HOMELAB-11 rollback script is a point-in-time backup; review intervening changes before using it.
 
 ## Remote management (Tailscale)
 
@@ -845,8 +813,8 @@ ssh dalton@192.168.60.41 'sudo rm -rf /opt/actions-runner/ci-01-3'
 ```
 
 - **Why VMs of their own.** big-mvp's jobs start Postgres as a `services:` container, so each runner needs the Docker socket, and with it root on its host. A ci host holds nothing but the runners' own credentials. They're on VLAN 60 with agents-01, because they run agent-written code, but not on agents-01, which holds the harness's GitHub App and OpenRouter keys. ARC on homelab-prod would need privileged pods under the CIS profile's Pod Security on the prod VLAN.
-- **Runners.** `gh_runner_count` services `gh-runner@<host>-N` (3 by default, 2 on ci-01), user `ghrunner` (in the `docker` group), each in `/opt/actions-runner/<host>-N` with the label `big-mvp`. GitHub sends a job to any idle runner with the label, on either host.
-- **Sizing.** A slot runs one job, but the jobs are CPU-bound: when three slots shared ci-01's 4 cores, big-mvp's verify took 6 min alone, 10 min beside one other heavy job and 16 min beside two. Add cores, not slots on the same cores. ci-02 is on pve-07 for its faster, free cores; it has 12 GiB so prod-gpu-01 keeps ~22 GiB of pve-07 (see agents-01 in `tofu/guests.yaml`). They're persistent: the tool cache and pulled images stay between jobs, and `actions/checkout` cleans the workspace. The installer is the pinned `gh_runner_version` (SHA256 checked); after that each runner updates itself, as GitHub requires.
+- **Runners.** `gh_runner_count` services `gh-runner@<host>-N` (3 by default, 2 on ci-01), user `ghrunner` (in the `docker` group), each in `/opt/actions-runner/<host>-N` with the label `big-mvp`. GitHub sends a job to any idle runner with the label, on either host. They're persistent: the tool cache and pulled images stay between jobs, and `actions/checkout` cleans the workspace. The installer is the pinned `gh_runner_version` (SHA256 checked); after that each runner updates itself, as GitHub requires.
+- **Sizing.** A slot runs one job, but the jobs are CPU-bound: when three slots shared ci-01's 4 cores, big-mvp's verify took 6 min alone, 10 min beside one other heavy job and 16 min beside two. Add cores, not slots on the same cores. ci-02 is on pve-07 for its faster, free cores.
 - **Registration.** Only a runner without a `.runner` file is registered, with a one-hour token the play mints through the workstation's `gh` (signed in as a big-mvp admin). The token isn't written to the VM or the log. To re-register a runner, remove it under the repo's Settings → Actions → Runners, delete its directory on its host and run the play again. The play never deregisters or deletes a runner, so lowering `gh_runner_count` leaves the extra ones to remove by hand.
 - **Disk.** `gh-runner-prune.timer` removes Docker images and build cache unused for 7 days, weekly.
 - **Ports.** A service container's published port (Postgres on 5432) bypasses UFW and is reachable from VLAN 60 while a job runs. It holds synthetic test data only.

@@ -7,7 +7,7 @@ flowchart LR
   subgraph inv["Inventory: who, and with what values"]
     hosts["hosts.yaml<br/>7 hosts and IPs"]
     gv["group_vars/pve.yaml<br/>shared values"]
-    hv["host_vars/pve-0N.yaml<br/>bridge VLANs, unused NICs;<br/>pve-07: GPU IDs, ARC, local-zfs"]
+    hv["host_vars/pve-0N.yaml<br/>bridge VLANs, unused NICs;<br/>pve-07: ARC, local-zfs"]
     gvv["group_vars/vyos.yaml<br/>VRRP VIP, BGP, LB prefixes"]
     hvv["host_vars/bgp-0N.yaml<br/>VRRP priority"]
     gvb["group_vars/vault.yaml<br/>image pin, VM spec, network"]
@@ -20,7 +20,6 @@ flowchart LR
     verify["pve-verify.yaml<br/>read-only checks"]
     update["pve-update.yaml<br/>upgrade and reboot, one host at a time"]
     netcfg["pve-network.yaml<br/>bridge maintenance, one host at a time"]
-    gpucfg["pve-gpu-configure.yaml<br/>pve-07 maintenance"]
     tsr["ts-router.yaml<br/>create container, enroll router"]
     tsrver["ts-router-verify.yaml<br/>read-only checks"]
     vyr["vyos-router.yaml<br/>configure, one router at a time"]
@@ -56,16 +55,6 @@ flowchart LR
     ntpl[/"templates/interfaces.j2"/]
   end
 
-  subgraph rg["roles/pve_gpu"]
-    gconf["configure.yaml"]
-    ginsp["inspect.yaml"]
-    gpre["preflight.yaml"]
-    gver["verify.yaml"]
-    gpy[/"files/inspect.py"/]
-    gtpl[/"templates/homelab-gpu-vfio.conf.j2"/]
-    ghand{{"handlers: rebuild initramfs"}}
-  end
-
   subgraph rt["roles/ts_router"]
     tcont["container.yaml<br/>runs on pve-03"]
     tconf["configure.yaml"]
@@ -97,18 +86,14 @@ flowchart LR
 
   inv -.-> pb
 
-  inspect -->|"pve-07 only"| ginsp
   baseline --> conv
   baseline -->|"after each host"| bver
   verify --> bver
-  verify -->|"pve-07 only"| gver
   update --> upg
   update -->|"after each host"| bver
-  update -->|"pve-07 only"| gver
   verify --> nver
   netcfg --> nconf
   netcfg -->|"after each host"| nver
-  gpucfg --> gconf
 
   conv --> pre --> ident
   conv --> apt --> aptinv --> aptpy
@@ -149,13 +134,6 @@ flowchart LR
   vver2 --> vmchk
   vver2 --> vmver
   vver2 --> vbver
-
-  gconf --> ginsp --> gpy
-  gconf --> gpre
-  gconf --> gtpl
-  gconf -.->|"notify on change"| ghand
-  gver --> ginsp
-  gver --> gpre
 ```
 
 ## Reading the diagram
@@ -167,4 +145,4 @@ Solid arrows mean "runs". The dashed arrow from the inventory means every playbo
 - **Roles** group the work. Entry task files such as `converge.yaml` pull in smaller task files. Those use the role's `files/` (scripts piped to the host's Python, never installed) and `templates/` (files rendered with inventory values).
 - **Shared checks.** `pve_baseline/verify.yaml` is the acceptance check for every host. `pve-verify.yaml` runs it on demand, and `pve-baseline.yaml` and `pve-update.yaml` run it after each host before moving on. `pve_update` and `pve_network` reuse the baseline preflight, so updates and network changes require the same identity and full-quorum checks as configuration changes. `pve_network/verify.yaml` is the network acceptance check; `pve-verify.yaml` and `pve-network.yaml` run it, and it compares the live file with the template so UI edits show up as drift.
 
-Only `pve-baseline.yaml`, `pve-update.yaml`, `pve-network.yaml`, `pve-gpu-configure.yaml`, `ts-router.yaml`, `vyos-router.yaml`, `vault-vm.yaml` and `vault-baseline.yaml` change hosts. `ts-router.yaml` creates one container on pve-03 and configures it; it does not change the PVE host's own configuration. `vyos-router.yaml` changes only the two router guests. `vault-vm.yaml` creates a missing OpenBao VM on its PVE host and bootstraps it; it never changes an existing VM's configuration. `vault-baseline.yaml` changes only the three vault guests. `pve-update.yaml`, `pve-network.yaml` and `pve-gpu-configure.yaml` also require a confirmation variable for a real run.
+Only `pve-baseline.yaml`, `pve-update.yaml`, `pve-network.yaml`, `ts-router.yaml`, `vyos-router.yaml`, `vault-vm.yaml` and `vault-baseline.yaml` change hosts. `ts-router.yaml` creates one container on pve-03 and configures it; it does not change the PVE host's own configuration. `vyos-router.yaml` changes only the two router guests. `vault-vm.yaml` creates a missing OpenBao VM on its PVE host and bootstraps it; it never changes an existing VM's configuration. `vault-baseline.yaml` changes only the three vault guests. `pve-update.yaml` and `pve-network.yaml` also require a confirmation variable for a real run.

@@ -31,7 +31,7 @@ A normal baseline run must not:
 - create, join, or leave a cluster, or recreate guests
 - rename a clustered host
 
-Preserve quorum, `local-lvm` on the ext4 hosts, `local-zfs` and the ARC/GPU setup on `pve-07`, and the Proxmox subscription reminder. Put upgrades, reboots, network changes, and cluster membership in an explicit maintenance procedure, one host at a time, and stop if quorum or post-change checks fail.
+Preserve quorum, `local-lvm` on the ext4 hosts, `local-zfs` and the ARC cap on `pve-07`, and the Proxmox subscription reminder. Put upgrades, reboots, network changes, and cluster membership in an explicit maintenance procedure, one host at a time, and stop if quorum or post-change checks fail.
 
 ## Secrets
 
