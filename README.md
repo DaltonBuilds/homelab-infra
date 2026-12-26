@@ -792,11 +792,14 @@ mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --diff       # i
 gh variable set CI_RUNNER --body big-mvp -R DaltonBuilds/big-mvp             # big-mvp jobs move to ci-01
 ```
 
-Adding `ci-02` (pve-07 already has the guest assets and VLAN 60, from agents-01):
+Adding `ci-02` (pve-07 already has VLAN 60, from agents-01, but each guest needs its own network snippet staged):
 
 ```sh
+mise exec -- ansible-playbook ansible/playbooks/pve-guest-assets.yaml --limit pve-07 --diff
+tofu/tofu.sh agents init                                                     # after a module or provider was added
 tofu/tofu.sh agents plan                                                     # adds ci-02 only
 tofu/tofu.sh agents apply
+ssh dalton@192.168.60.42 'cloud-init status --wait'                          # accept its host key
 mise exec -- ansible-playbook ansible/playbooks/vm-baseline.yaml --limit ci-02 --diff
 mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --check --diff
 mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --diff       # registers ci-02-1..3
