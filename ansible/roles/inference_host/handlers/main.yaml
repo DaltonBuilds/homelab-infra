@@ -7,4 +7,4 @@
   ansible.builtin.systemd_service:
     name: vllm
     state: restarted
-  when: inference_host_enabled | bool
+  when: inference_host_serve | bool

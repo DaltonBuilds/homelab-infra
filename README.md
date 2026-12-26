@@ -803,8 +803,8 @@ ssh dalton@192.168.60.42 'cloud-init status --wait'                          # a
 mise exec -- ansible-playbook ansible/playbooks/vm-baseline.yaml --limit ci-02 --diff
 mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --check --diff
 mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --diff       # registers ci-02-1..3
-mise exec -- ansible-playbook ansible/playbooks/inference.yaml --check --diff  # gpu-01 allows ci-02's API calls
-mise exec -- ansible-playbook ansible/playbooks/inference.yaml --diff
+mise exec -- ansible-playbook ansible/playbooks/inference.yaml -K --check --diff  # gpu-01 allows ci-02's API calls
+mise exec -- ansible-playbook ansible/playbooks/inference.yaml -K --diff     # vLLM keeps running
 ```
 
 Then take ci-01 from 3 slots to 2 (`host_vars/ci-01.yaml`). The play never removes a runner, so by hand, once `ci-01-3` is idle:
@@ -842,10 +842,10 @@ INFERENCE_API_KEY=... mise exec -- ansible-playbook ansible/playbooks/inference.
 - **Serving.** A Quadlet unit (`/etc/containers/systemd/vllm.container` → `vllm.service`) runs the pinned `inference_host_vllm_image` with the GPU through CDI (`nvidia.com/gpu=all`). `nvidia-cdi-refresh` rewrites the spec at boot and after a driver change. SELinux stays enforcing; `container_use_devices` lets the container open the GPU. Weights live in `/srv/models/huggingface`. The model, context length and tool-call parser are role defaults. The first start downloads the weights, so verify waits up to 30 minutes for `/health`.
 - **Driver.** NVIDIA's EL10 steps: CRB and EPEL, `kernel-devel` for the running kernel (not `kernel-devel-matched`, which installs a newer kernel without its modules) and `kernel-headers`, the `cuda-rhel10-x86_64` repository, then `nvidia-driver-cuda` and `kmod-nvidia-open-dkms` at `inference_host_driver_version` (compute only, open kernel modules, built by DKMS). nouveau is blacklisted and the initramfs rebuilt. A fresh install stops the play for a reboot; a loaded driver other than the pinned one fails it.
 - **Driver lock.** The CUDA repository stays enabled, so the role holds `inference_host_driver_packages` at their installed version with `dnf versionlock`. To upgrade the driver: `dnf versionlock delete` them, upgrade, reboot, rerun the play.
-- **Stopped until asked.** Without `-e inference_host_enabled=true` the play installs everything and leaves `vllm` stopped.
+- **Starting and stopping.** The play leaves `vllm` as it finds it: running stays running, and on a fresh host it stays stopped. `-e inference_host_enabled=true` starts it, `=false` stops it. A changed unit or API key restarts a running server, which then takes a few minutes to load the weights.
 - **API key.** `INFERENCE_API_KEY` from the workstation's environment, written to `/etc/vllm/vllm.env` (0600) as `VLLM_API_KEY`. Keep it in OpenBao; empty keeps the key already on the host.
 - **Firewall.** firewalld, public zone: SSH from VLAN 40 and VLAN 10 only (Rocky's open `ssh` and `cockpit` services are removed after the narrow rules are in), port 8000 from `inference_host_api_sources`. The container uses host networking, because a published port is DNATed by netavark and could skip the zone's source limits. Clients on another VLAN also need UniFi's inter-VLAN policy to allow them. It isn't routed over Tailscale.
-- **Checks.** After every run: `nvidia-persistenced` active, the CDI device listed, the SELinux boolean on, no open `ssh`/`cockpit`, and `nvidia-smi` working inside the vLLM image. With the server enabled, `/health` answers and `/v1/models` lists the served name.
+- **Checks.** After every run: `nvidia-persistenced` active, the CDI device listed, the SELinux boolean on, no open `ssh`/`cockpit`, and `nvidia-smi` working inside the vLLM image. With the server running, `/health` answers and `/v1/models` lists the served name.
 - **The 100 GbE NIC** is installed but not cabled; it's for a future storage server.
 
 ## Design references
