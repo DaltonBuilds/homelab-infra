@@ -19,6 +19,10 @@ RestartSec=10
 # the next start waits ~2 minutes on "A session for this runner already exists". With
 # it, run.sh turns SIGTERM into SIGINT for the listener and waits for it to exit.
 Environment=RUNNER_MANUALLY_TRAP_SIG=1
+# Go builds in the runner's own temp directory: on disk, and emptied by the runner for each
+# job. The default, /tmp, is in RAM, and a cancelled build leaves its files there: ci-01's
+# filled up and failed jobs with "no space left on device".
+Environment=GOTMPDIR={{ gh_runner_root }}/%i/_work/_temp
 # SIGTERM to run.sh (above; a running job is cancelled), then SIGKILL to whatever is left.
 # Not KillMode=process: that left run-helper.sh and Runner.Listener running after a stop.
 KillMode=mixed
