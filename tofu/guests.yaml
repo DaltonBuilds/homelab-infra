@@ -120,7 +120,7 @@ guests:
 
   # agents: the agent-harness dispatcher and its per-task Docker sandboxes (agent_harness
   # role). On pve-07 (24 threads, 64 GiB) beside ci-02 and garage-01: 64 - ~6 ARC - ~3
-  # Proxmox - 20 here - 12 ci-02 - 1 garage-01 leaves ~22 GiB free.
+  # Proxmox - 20 here - 20 ci-02 - 1 garage-01 leaves ~14 GiB free.
   # VLAN 60 keeps model-written code off the platform and prod VLANs. 200G holds the
   # worktrees, image and the shared Go/npm caches.
   agents-01:
@@ -154,10 +154,10 @@ guests:
     memory_mb: 12288
     disk_gb: 120
 
-  # Second runner VM for big-mvp: on one VM, verify took 6 min alone, 10 min beside one other
-  # heavy job and 16 min beside two, because three slots shared ci-01's 4 cores. pve-07's
-  # Ryzen 9 7900X is much faster per core and had ~14 threads free. Its own VM, not
-  # agents-01, for the reason given at ci-01.
+  # Second runner VM for big-mvp, and the only one for its heavy jobs: they're CPU-bound, and
+  # pve-07's Ryzen 9 7900X runs them 2-3 times as fast as ci-01. 16 cores with agents-01's 8
+  # is all 24 threads; the two rarely peak together. Its own VM, not agents-01, for the
+  # reason given at ci-01.
   ci-02:
     environment: agents
     node: pve-07
@@ -165,8 +165,8 @@ guests:
     mac: "BC:24:11:F0:00:8E"
     vlan: 60
     address: 192.168.60.42
-    cores: 8
+    cores: 16
     cpu_type: x86-64-v3
-    memory_mb: 12288
+    memory_mb: 20480
     disk_gb: 120
     datastore: local-zfs

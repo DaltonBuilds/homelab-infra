@@ -151,7 +151,7 @@
           - --name
           - "{{ item }}"
           - --labels
-          - "{{ gh_runner_label }}"
+          - "{{ ([gh_runner_label] + gh_runner_extra_labels) | join(',') }}"
           - --work
           - _work
           - --replace
@@ -208,6 +208,35 @@
   loop: "{{ gh_runner_names }}"
   register: gh_runner_started
   ignore_errors: "{{ ansible_check_mode }}"
+
+# Registration sets the labels once, so a label added later goes on through the API.
+- name: Read the runners' labels from GitHub
+  ansible.builtin.command: >-
+    gh api repos/{{ gh_runner_repo }}/actions/runners --paginate
+    --jq '.runners[] | {id, name, labels: [.labels[].name]}'
+  delegate_to: localhost
+  become: false
+  register: gh_runner_labels
+  changed_when: false
+  check_mode: false
+  when: gh_runner_extra_labels | length > 0
+
+- name: Add missing labels to registered runners
+  ansible.builtin.command:
+    argv: >-
+      {{ ['gh', 'api', '--silent', '--method', 'POST',
+          'repos/' ~ gh_runner_repo ~ '/actions/runners/' ~ item.id ~ '/labels']
+         + (gh_runner_extra_labels | map('regex_replace', '^', 'labels[]=')
+            | map('regex_replace', '^', '-f') | list) }}
+  delegate_to: localhost
+  become: false
+  changed_when: true
+  loop: >-
+    {{ gh_runner_labels.stdout_lines | default([]) | map('from_json')
+       | selectattr('name', 'in', gh_runner_names)
+       | rejectattr('labels', 'superset', gh_runner_extra_labels) | list }}
+  loop_control:
+    label: "{{ item.name }}"
 
 - name: Run the prune timer
   ansible.builtin.systemd_service:
