@@ -2,8 +2,10 @@
 # Inference server (gpu-01): podman, NVIDIA CDI, firewalld and vLLM. Run
 # inference-inspect.yaml first. The API key comes from the workstation's environment on
 # the first run (roles/inference_host/defaults).
-#   install, stopped:  INFERENCE_API_KEY=... ansible-playbook ansible/playbooks/inference.yaml
+#   install or update: INFERENCE_API_KEY=... ansible-playbook ansible/playbooks/inference.yaml
+#                      (a running server keeps running; a stopped one stays stopped)
 #   start serving:     ... -e inference_host_enabled=true
+#   stop serving:      ... -e inference_host_enabled=false
 - name: Set up the inference server
   hosts: inference
   gather_facts: false

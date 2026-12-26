@@ -44,9 +44,10 @@ inference_host_extra_args:
   - --tool-call-parser
   - qwen3_coder
 
-# Install and configure everything, but leave the server stopped until the first run
-# has passed verify (the first start downloads ~80 GB of weights).
-inference_host_enabled: false
+# true starts the server, false stops it, and unset (null) leaves it as it is: a running
+# server keeps serving, and a fresh host's stays stopped until the first run has passed
+# verify (the first start downloads ~80 GB of weights).
+inference_host_enabled: null
 
 # API key, supplied at execution time from the workstation's environment (never Git).
 # Empty means "keep what's on the host"; the first run must set it.

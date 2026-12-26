@@ -9,6 +9,20 @@
   ansible.builtin.hostname:
     name: "{{ inventory_hostname }}"
 
+- name: See whether the server is running
+  ansible.builtin.command: /usr/bin/systemctl is-active vllm
+  register: inference_host_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Used by the start/stop task, the restart handler and verify.
+- name: Decide whether the server should run
+  ansible.builtin.set_fact:
+    inference_host_serve: >-
+      {{ (inference_host_active.stdout in ['active', 'activating', 'reloading'])
+         if inference_host_enabled is none else (inference_host_enabled | bool) }}
+
 - name: Install the NVIDIA driver
   ansible.builtin.import_tasks: driver.yaml
 
@@ -149,5 +163,5 @@
 - name: Start or stop the server
   ansible.builtin.systemd_service:
     name: vllm
-    state: "{{ 'started' if inference_host_enabled | bool else 'stopped' }}"
+    state: "{{ 'started' if inference_host_serve | bool else 'stopped' }}"
   ignore_errors: "{{ ansible_check_mode }}"

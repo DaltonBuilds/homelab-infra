@@ -1,5 +1,5 @@
 ---
-# Read-only. The host is set up; with inference_host_enabled, the API answers.
+# Read-only. The host is set up; if the server should run, the API answers.
 
 - name: Read the host's state
   ansible.builtin.command: "{{ item.value }}"
@@ -44,7 +44,7 @@
   until: inference_host_health.status == 200
   retries: 90
   delay: 20
-  when: inference_host_enabled | bool
+  when: inference_host_serve | bool
 
 - name: List the served models
   ansible.builtin.uri:
@@ -52,7 +52,7 @@
     headers:
       Authorization: Bearer {{ inference_host_api_key }}
   register: inference_host_models
-  when: inference_host_enabled | bool and inference_host_api_key | length > 0
+  when: inference_host_serve | bool and inference_host_api_key | length > 0
   no_log: true
 
 - name: Check the served model
