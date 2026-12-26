@@ -1,9 +1,9 @@
 # {{ ansible_managed }}
 [Unit]
-Description=Weekly prune of old Docker images for the GitHub runners
+Description=Daily prune of Docker images and volumes for the GitHub runners
 
 [Timer]
-OnCalendar=weekly
+OnCalendar=daily
 Persistent=true
 RandomizedDelaySec=1h
 

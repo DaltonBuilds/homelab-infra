@@ -1,12 +1,15 @@
 # {{ ansible_managed }}
-# HOMELAB-121: remove Docker images and build cache unused for {{ gh_runner_prune_until }}.
-# Images in use by a running job's containers are kept.
+# HOMELAB-121: remove Docker images and build cache unused for {{ gh_runner_prune_until }},
+# and anonymous volumes no container uses. The runner removes a job's service containers but
+# not their volumes: each Postgres job left ~100 MB, 81 GB on ci-01 in under three weeks.
+# Images and volumes in use by a running job's containers are kept, and so are named volumes.
 [Unit]
-Description=Prune old Docker images and build cache for the GitHub runners
+Description=Prune old Docker images, build cache and unused volumes for the GitHub runners
 Requires=docker.service
 After=docker.service
 
 [Service]
 Type=oneshot
+ExecStart=/usr/bin/docker volume prune --force
 ExecStart=/usr/bin/docker image prune --all --force --filter until={{ gh_runner_prune_until }}
 ExecStart=/usr/bin/docker builder prune --all --force --filter until={{ gh_runner_prune_until }}

@@ -17,5 +17,6 @@ gh_runner_sha256: baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c
 gh_runner_user: ghrunner
 gh_runner_root: /opt/actions-runner
 
-# Docker images and build cache unused for this long are removed by a weekly timer.
+# Docker images and build cache unused for this long are removed by a daily timer, along
+# with every unused anonymous volume.
 gh_runner_prune_until: 168h
