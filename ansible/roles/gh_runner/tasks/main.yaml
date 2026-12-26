@@ -176,7 +176,18 @@
 
 # ---- services ----
 
-- name: Install the units
+- name: Install the runner unit
+  ansible.builtin.template:
+    src: gh-runner@.service.j2
+    dest: /etc/systemd/system/gh-runner@.service
+    owner: root
+    group: root
+    mode: '0644'
+  register: gh_runner_unit
+  notify: Restart runners
+
+# Apart from the runner unit: a restart cancels running jobs, and a prune change needs none.
+- name: Install the prune units
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: /etc/systemd/system/{{ item }}
@@ -184,16 +195,14 @@
     group: root
     mode: '0644'
   loop:
-    - gh-runner@.service
     - gh-runner-prune.service
     - gh-runner-prune.timer
-  register: gh_runner_units
-  notify: Restart runners
+  register: gh_runner_prune_units
 
 - name: Run each runner
   ansible.builtin.systemd_service:
     name: gh-runner@{{ item }}
-    daemon_reload: "{{ gh_runner_units is changed }}"
+    daemon_reload: "{{ gh_runner_unit is changed }}"
     enabled: true
     state: started
   loop: "{{ gh_runner_names }}"
@@ -202,6 +211,7 @@
 - name: Run the prune timer
   ansible.builtin.systemd_service:
     name: gh-runner-prune.timer
+    daemon_reload: "{{ gh_runner_prune_units is changed }}"
     enabled: true
-    state: started
+    state: "{{ 'restarted' if gh_runner_prune_units is changed else 'started' }}"
   ignore_errors: "{{ ansible_check_mode }}"
