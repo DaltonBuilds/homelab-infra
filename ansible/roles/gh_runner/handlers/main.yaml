@@ -1,7 +1,11 @@
 ---
+# Only runners that were already running: one the play just started has the current unit, and
+# may have taken a job within seconds, which a restart would cancel.
 - name: Restart runners
   ansible.builtin.systemd_service:
     name: gh-runner@{{ item }}
     state: restarted
     daemon_reload: true
-  loop: "{{ gh_runner_names }}"
+  loop: >-
+    {{ gh_runner_started.results | rejectattr('changed') | rejectattr('failed')
+       | map(attribute='item') | list }}

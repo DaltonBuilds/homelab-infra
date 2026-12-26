@@ -206,6 +206,7 @@
     enabled: true
     state: started
   loop: "{{ gh_runner_names }}"
+  register: gh_runner_started
   ignore_errors: "{{ ansible_check_mode }}"
 
 - name: Run the prune timer
