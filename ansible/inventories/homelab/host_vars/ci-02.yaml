@@ -1,0 +1,5 @@
+---
+# ci-02 (pve-07, 16 cores): the only host for big-mvp's heavy jobs (Go and web tests, image
+# builds), which take 2-3 times as long on ci-01's 4 older cores.
+gh_runner_count: 6
+gh_runner_extra_labels: [ci-heavy]

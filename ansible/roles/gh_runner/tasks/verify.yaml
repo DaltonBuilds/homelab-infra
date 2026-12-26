@@ -1,5 +1,5 @@
 ---
-# HOMELAB-121: read-only. Each runner is running here and online on GitHub with its label.
+# HOMELAB-121: read-only. Each runner is running here and online on GitHub with its labels.
 
 - name: Name the runners
   ansible.builtin.set_fact:
@@ -62,7 +62,7 @@
       Listener counts on {{ inventory_hostname }}:
       {{ dict(gh_runner_listeners.results | map(attribute='item') | zip(gh_runner_listeners.results | map(attribute='stdout'))) }}
 
-# GitHub's view: online, with the label. A runner takes a few seconds to connect after a
+# GitHub's view: online, with the labels. A runner takes a few seconds to connect after a
 # (re)start, so retry.
 - name: Read the runners from GitHub
   ansible.builtin.command: >-
@@ -78,7 +78,7 @@
       {{ gh_runner_github.stdout_lines | map('from_json')
          | selectattr('name', 'in', gh_runner_names)
          | selectattr('status', 'eq', 'online')
-         | selectattr('labels', 'contains', gh_runner_label)
+         | selectattr('labels', 'superset', [gh_runner_label] + gh_runner_extra_labels)
          | map(attribute='name') | list }}
   until: gh_runner_github.rc == 0 and (gh_runner_online | length) == (gh_runner_names | length)
   retries: 6

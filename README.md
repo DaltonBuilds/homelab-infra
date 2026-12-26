@@ -780,7 +780,7 @@ mise exec -- ansible-playbook ansible/playbooks/snapshots-verify.yaml         # 
 
 ## GitHub Actions runners
 
-`playbooks/gh-runners.yaml` (role `gh_runner`, [HOMELAB-121](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-121)) runs self-hosted runners for the private `big-mvp` repo on `ci-01` (guest 141, pve-02, VLAN 60, 192.168.60.41, 2 slots) and `ci-02` (guest 142, pve-07, VLAN 60, 192.168.60.42, 3 slots). Public repos keep GitHub's hosted runners: those are free, and a self-hosted runner on a public repo would run fork pull requests on homelab hardware.
+`playbooks/gh-runners.yaml` (role `gh_runner`, [HOMELAB-121](https://daltonbuilds.youtrack.cloud/issue/HOMELAB-121)) runs self-hosted runners for the private `big-mvp` repo on `ci-01` (guest 141, pve-02, VLAN 60, 192.168.60.41, 3 slots) and `ci-02` (guest 142, pve-07, VLAN 60, 192.168.60.42, 6 slots). Public repos keep GitHub's hosted runners: those are free, and a self-hosted runner on a public repo would run fork pull requests on homelab hardware.
 
 ```sh
 mise exec -- ansible-playbook ansible/playbooks/pve-guest-assets.yaml --limit pve-02 --diff
@@ -802,26 +802,27 @@ tofu/tofu.sh agents apply
 ssh dalton@192.168.60.42 'cloud-init status --wait'                          # accept its host key
 mise exec -- ansible-playbook ansible/playbooks/vm-baseline.yaml --limit ci-02 --diff
 mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --check --diff
-mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --diff       # registers ci-02-1..3
+mise exec -- ansible-playbook ansible/playbooks/gh-runners.yaml --diff       # registers ci-02-1..6
 mise exec -- ansible-playbook ansible/playbooks/inference.yaml -K --check --diff  # gpu-01 allows ci-02's API calls
 mise exec -- ansible-playbook ansible/playbooks/inference.yaml -K --diff     # vLLM keeps running
 ```
 
-Then take ci-01 from 3 slots to 2 (`host_vars/ci-01.yaml`). The play never removes a runner, so by hand, once `ci-01-3` is idle:
+Heavy jobs run on `ci-02` only, by its extra label `ci-heavy` (`host_vars/ci-02.yaml`). Once GitHub lists the label on its runners:
 
 ```sh
-ssh dalton@192.168.60.41 'sudo systemctl disable --now gh-runner@ci-01-3'
-gh api -X DELETE repos/DaltonBuilds/big-mvp/actions/runners/$(gh api repos/DaltonBuilds/big-mvp/actions/runners --jq '.runners[] | select(.name=="ci-01-3") | .id')
-ssh dalton@192.168.60.41 'sudo rm -rf /opt/actions-runner/ci-01-3'
+gh variable set CI_RUNNER_HEAVY --body ci-heavy -R DaltonBuilds/big-mvp      # heavy jobs move to ci-02
+gh variable delete CI_RUNNER_HEAVY -R DaltonBuilds/big-mvp                   # back to any runner, e.g. while pve-07 is down
 ```
 
+Jobs already queued keep the label they were created with: cancel and rerun them after a switch.
+
 - **Why VMs of their own.** big-mvp's jobs start Postgres as a `services:` container, so each runner needs the Docker socket, and with it root on its host. A ci host holds nothing but the runners' own credentials. They're on VLAN 60 with agents-01, because they run agent-written code, but not on agents-01, which holds the harness's GitHub App and OpenRouter keys. ARC on homelab-prod would need privileged pods under the CIS profile's Pod Security on the prod VLAN.
-- **Runners.** `gh_runner_count` services `gh-runner@<host>-N` (3 by default, 2 on ci-01), user `ghrunner` (in the `docker` group), each in `/opt/actions-runner/<host>-N` with the label `big-mvp`. GitHub sends a job to any idle runner with the label, on either host. They're persistent: the tool cache and pulled images stay between jobs, and `actions/checkout` cleans the workspace. The installer is the pinned `gh_runner_version` (SHA256 checked); after that each runner updates itself, as GitHub requires.
-- **Sizing.** A slot runs one job, but the jobs are CPU-bound: when three slots shared ci-01's 4 cores, big-mvp's verify took 6 min alone, 10 min beside one other heavy job and 16 min beside two. Add cores, not slots on the same cores. ci-02 is on pve-07 for its faster, free cores.
+- **Runners.** `gh_runner_count` services `gh-runner@<host>-N` (3 by default, 6 on ci-02), user `ghrunner` (in the `docker` group), each in `/opt/actions-runner/<host>-N` with the label `big-mvp`, plus the host's `gh_runner_extra_labels`. GitHub sends a job to any idle runner with its label, on either host. The play adds a missing extra label to registered runners and never removes one. They're persistent: the tool cache and pulled images stay between jobs, and `actions/checkout` cleans the workspace. The installer is the pinned `gh_runner_version` (SHA256 checked); after that each runner updates itself, as GitHub requires.
+- **Sizing.** A slot runs one job, but the jobs are CPU-bound: when three slots shared ci-01's 4 cores, big-mvp's verify took 6 min alone, 10 min beside one other heavy job and 16 min beside two. Add cores, not slots on the same cores. ci-02 is on pve-07, whose cores run the heavy jobs 2-3 times as fast, so those go only there and ci-01's slots take the small jobs. Resizing ci-02 restarts it and cancels its jobs.
 - **Registration.** Only a runner without a `.runner` file is registered, with a one-hour token the play mints through the workstation's `gh` (signed in as a big-mvp admin). The token isn't written to the VM or the log. To re-register a runner, remove it under the repo's Settings → Actions → Runners, delete its directory on its host and run the play again. The play never deregisters or deletes a runner, so lowering `gh_runner_count` leaves the extra ones to remove by hand.
 - **Disk.** `gh-runner-prune.timer` runs daily. It removes Docker images and build cache unused for 7 days, and every anonymous volume no container uses: the runner leaves each job's Postgres volume (~100 MB) behind.
 - **Ports.** A service container's published port (Postgres on 5432) bypasses UFW and is reachable from VLAN 60 while a job runs. It holds synthetic test data only.
-- **Checks.** After every run the play checks that Docker, `gh` and the prune timer are in place, each runner's service is active, and GitHub lists every runner online with the label.
+- **Checks.** After every run the play checks that Docker, `gh` and the prune timer are in place, each runner's service is active, and GitHub lists every runner online with its labels.
 - **Jobs still on hosted runners.** big-mvp jobs whose `runs-on` is `ubuntu-latest` rather than `${{ vars.CI_RUNNER || 'ubuntu-latest' }}` still use GitHub's minutes.
 
 ## Inference server

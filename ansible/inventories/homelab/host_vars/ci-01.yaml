@@ -1,5 +1,0 @@
----
-# ci-01 (pve-02, 4 cores): two slots, so two heavy jobs don't split 4 cores three ways.
-# Most runner capacity is on ci-02 (pve-07). The play never removes a runner: ci-01-3 was
-# stopped and removed by hand (README, GitHub Actions runners).
-gh_runner_count: 2
